@@ -1,14 +1,16 @@
 # Checks on every push and pull request, and on a manual run (Actions > CI > Run workflow).
 # Release builds are in release.yml. The Windows installer and the unpacked extension built
 # here are kept as workflow artifacts for 14 days, for hand testing (docs/testing.md).
+# No push or pull request starts a macOS job: the Mac checks run on the developer's Mac
+# (scripts/prepush.sh and the self-test, docs/testing.md) and, in full, in every release. A
+# manual run starts them here too; the release's DEV build then skips its own (ci-passed-mac).
 # Runner images are named versions, never -latest (docs/decisions-release.md).
 # Actions are GitHub's own, pinned to a full commit SHA (version in the comment).
 name: CI
 
 on:
   push:
-    # Only dev pushes run CI; tags and main fast-forwards were already checked on dev.
-    branches: [dev]
+    branches: [main]
     # A push that changes only docs starts no CI (tags are never filtered, so a release always
     # runs; pull requests are not filtered either).
     paths-ignore: ["specs/**", "**/*.md", "docs/**"]
@@ -19,11 +21,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && '-manual' || '' }}
   cancel-in-progress: true
 
 jobs:
+  # The checks on macOS: a manual run only (see the top of this file).
   check:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -48,7 +52,7 @@ jobs:
         uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           workspaces: shared/src-tauri -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The first part of the key changes with anything that changes how ffmpeg is built, so a
       # cache restored by it holds a current ffmpeg; the other pinned programs are re-fetched
       # when their pinned hash differs (sidecars.mjs).
@@ -68,26 +72,20 @@ jobs:
       - run: npm run test:lang
       - run: npm run test:ui
       - run: npm run test:dialog
+      - run: npm run test:browser
       - run: npm run test:extension
       - run: npm run build:extension
-      # The unpacked extension, to load in Chrome for testing (not a release file).
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: extension-unpacked
-          path: shared/extension/dist/
-          if-no-files-found: error
-          retention-days: 14
       - name: Script tests
         run: node --test scripts/test/
       - name: Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Clippy
         run: cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
-      # The DEV build (tauri.dev.conf.json turns on the `dev` feature): its own identity.
+      # The DEV build (tauri.dev.conf.json): its own identity, and the built-in self-test.
       - name: Rust tests and Clippy, DEV build
         run: |
-          cargo test --locked --lib --features dev --manifest-path src-tauri/Cargo.toml
-          cargo clippy --locked --all-targets --features dev --manifest-path src-tauri/Cargo.toml -- -D warnings
+          cargo test --locked --lib --features dev,ks-selftest --manifest-path src-tauri/Cargo.toml
+          cargo clippy --locked --all-targets --features dev,ks-selftest --manifest-path src-tauri/Cargo.toml -- -D warnings
 
   # ffmpeg/ffprobe for Windows, cross-built on Linux (docs/release-plan.md, section 4.1).
   # Cached by the ffmpeg and zlib pins plus the build script, so a change to either rebuilds.
@@ -141,7 +139,7 @@ jobs:
         uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           workspaces: shared/src-tauri -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache bundled programs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -165,17 +163,33 @@ jobs:
           "$B/deno-x86_64-pc-windows-msvc.exe" --version | head -1
           "$B/yt-dlp/yt-dlp.exe" --version
       - run: npm run build
+      # A production build holds nothing of the self-test (specs/self-test.md).
+      - run: node scripts/check-no-selftest.mjs dist
       - run: npm run test:lang
       - run: npm run test:ui
       - run: npm run test:dialog
       - run: npm run test:extension
       - run: npm run build:extension
+      # The unpacked extension, to load in Chrome for testing (not a release file).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension-unpacked
+          path: shared/extension/dist/
+          if-no-files-found: error
+          retention-days: 14
       - name: Script tests
         run: node --test scripts/test/
       - name: Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      # --workspace: also the Windows crate (desktop/windows), and a use of something that exists only on macOS
+      # fails here, with and without the self-test feature (it failed in ks-forge's CI once).
       - name: Clippy
-        run: cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
+      # The DEV build (tauri.dev.conf.json): its own identity, and the built-in self-test.
+      - name: Rust tests and Clippy, DEV build
+        run: |
+          cargo test --locked --lib --features dev,ks-selftest --manifest-path src-tauri/Cargo.toml
+          cargo clippy --locked --workspace --all-targets --features dev,ks-selftest --manifest-path src-tauri/Cargo.toml -- -D warnings
 
   # The Windows installer, built and tested: silent install, the files, licences and
   # programs it put there, the Chrome host registration done by its hook, then silent
@@ -201,7 +215,7 @@ jobs:
         with:
           workspaces: shared/src-tauri -> target
           prefix-key: release
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache bundled programs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -229,7 +243,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # A manual run only: its floors are set for a Mac runner (see the top of this file).
   bench:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     defaults:
       run:
@@ -243,7 +259,7 @@ jobs:
         with:
           workspaces: shared/src-tauri -> target
           prefix-key: bench
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The unthrottled floor is a machine-dependent sanity check: 500 MiB/s on the owner's
       # Mac (bench.rs default), 100 here, since shared runners have measured 187 to 627 MiB/s.
       # Only the floor is loosened; the speed-up, missing-count and one-connection checks are

@@ -7,7 +7,7 @@
 set -euo pipefail
 dmg="${1:?usage: mac-checks.sh <dmg>}"
 [[ -f "$dmg" ]] || { echo "not a file: $dmg" >&2; exit 1; }
-app_name="KS Download Manager DEV.app"; bundle_id="com.ks.downloadmanager.dev"
+app_name="Garuda Downloader DEV.app"; bundle_id="com.ks.downloadmanager.dev"
 home="${HOME:?HOME is not set}"
 [[ "$home" == /Users/* && "$home" != *".."* ]] || { echo "unexpected HOME: $home" >&2; exit 1; }
 dest="$home/Applications/aiDevTest"; target="$dest/$app_name"

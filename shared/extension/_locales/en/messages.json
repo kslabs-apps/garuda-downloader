@@ -1,10 +1,10 @@
 {
-  "extName": { "message": "KS Download Manager" },
-  "extDescription": { "message": "Sends videos, images and downloads to the KS Download Manager desktop app. Browser downloads go to the app with the cookies they need." },
+  "extName": { "message": "Garuda Downloader" },
+  "extDescription": { "message": "Sends videos, images and downloads to the Garuda Downloader desktop app. Browser downloads go to the app with the cookies they need." },
   "download": { "message": "Download" },
   "sending": { "message": "Sending…" },
   "sent": { "message": "Sent to the app" },
-  "menuVideoLink": { "message": "Download video with KS Download Manager" },
+  "menuVideoLink": { "message": "Download video with Garuda Downloader" },
   "statusConnected": { "message": "Connected to the app." },
   "statusNotRunning": { "message": "The app is not open. It opens when you download something." },
   "statusNotInstalled": { "message": "The desktop app was not found. Install it and open it once." },

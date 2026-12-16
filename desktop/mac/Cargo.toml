@@ -1,7 +1,7 @@
 [package]
 name = "ksdm-mac"
 version = "0.0.0"
-description = "KS Download Manager: the macOS-only code (opener, clipboard, download marking, folder picker, commands)"
+description = "Garuda Downloader: the macOS-only code (opener, clipboard, download marking, folder picker, commands)"
 authors = ["Kumar Sumit"]
 license = "MIT"
 edition = "2024"

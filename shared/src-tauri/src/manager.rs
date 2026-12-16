@@ -2436,18 +2436,22 @@ mod tests {
         store::save(&file, &records, 4, &[Queue { id: 1, name: "Later".into() }]).unwrap();
         let log = Arc::new(Log::default());
         let m = Manager::new(file, log.clone());
-        m.restored.store(true, Ordering::SeqCst);
+        // Nothing starts before the list is restored, so all three are waiting when the first slot is
+        // given out. (Resuming them one by one let the first, refused at once, finish before the
+        // second and third were asked for, and the order then depended on timing.)
         for id in [1, 2, 3] {
             m.resume(id).unwrap();
-            let running = m.list().iter().filter(|r| r.status == Status::Downloading).count();
-            assert!(running <= 1, "never more than the cap");
+            assert!(m.list().iter().all(|r| r.status != Status::Downloading), "not before the restore");
         }
+        m.restored.store(true, Ordering::SeqCst);
+        m.schedule();
+        let running = m.list().iter().filter(|r| r.status == Status::Downloading).count();
+        assert!(running <= 1, "never more than the cap");
         wait_until(&m, |l| l.iter().all(|r| r.status == Status::Failed)).await;
         let mut started: Vec<String> = log.0.lock().unwrap().iter().filter(|e| e.ends_with("Downloading")).cloned().collect();
         started.dedup(); // a start and the probe result each send the record
-        // 1 started at once (it was the only one waiting); then the main queue by date
-        // added (3 before 2).
-        assert_eq!(started, ["changed 1 Downloading", "changed 3 Downloading", "changed 2 Downloading"]);
+        // The main queue first, by date added (3 before 2), then the queue "Later" (1).
+        assert_eq!(started, ["changed 3 Downloading", "changed 2 Downloading", "changed 1 Downloading"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2866,7 +2870,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn quarantined(f: &Path) -> bool {
         let out = std::process::Command::new("/usr/bin/xattr").args(["-p", "com.apple.quarantine"]).arg(f).output().unwrap();
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains(";KS Download Manager;")
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains(";Garuda Downloader;")
     }
 
     /// The file carries the Mark of the Web, Internet zone (Windows).

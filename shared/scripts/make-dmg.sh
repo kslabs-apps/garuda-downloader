@@ -3,7 +3,7 @@
 # notarised and stapled). Tauri's own DMG is made before scripts/sign-macos.sh re-signs the
 # app, so it would hold the app as it was before; this one is made after. System tools only.
 #
-#   scripts/make-dmg.sh "<path>/KS Download Manager.app" <output.dmg>
+#   scripts/make-dmg.sh "<path>/Garuda Downloader.app" <output.dmg>
 set -eu
 APP=${1:?app bundle}
 DMG=${2:?output dmg}

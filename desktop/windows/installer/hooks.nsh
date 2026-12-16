@@ -1,5 +1,37 @@
-; NSIS installer hooks (tauri.conf.json: bundle.windows.nsis.installerHooks).
-; The Chrome extension's native messaging host (docs/release-plan.md, section 4.2).
+; NSIS installer hooks (tauri.windows.conf.json: bundle.windows.nsis.installerHooks).
+; Migrates a previous production "KS Download Manager" install, and registers the Chrome
+; extension's native messaging host (docs/release-plan.md, section 4.2).
+
+; Production only: before installing Garuda Downloader, silently uninstall any previous
+; production "KS Download Manager" from $LOCALAPPDATA\KS Download Manager.
+; DEV builds use hooks-dev.nsh and never run this; com.ks.downloadmanager data in %APPDATA% is kept.
+!macro NSIS_HOOK_PREINSTALL
+  StrCmp "${BUNDLEID}" "com.ks.downloadmanager" 0 _ks_skip_old_uninstall
+  ClearErrors
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\KS Download Manager" "UninstallString"
+  IfErrors _ks_skip_old_uninstall
+  StrCmp $0 "" _ks_skip_old_uninstall
+  ; Strip optional surrounding double quotes from UninstallString.
+  StrCpy $1 $0 1
+  StrCmp $1 '"' 0 _ks_no_lead_quote
+    StrCpy $0 $0 "" 1
+  _ks_no_lead_quote:
+  StrCpy $1 $0 1 -1
+  StrCmp $1 '"' 0 _ks_no_tail_quote
+    StrCpy $0 $0 -1
+  _ks_no_tail_quote:
+  GetFullPathName $0 $0
+  IfErrors _ks_skip_old_uninstall
+  GetFullPathName $1 "$LOCALAPPDATA\KS Download Manager\uninstall.exe"
+  IfErrors _ks_skip_old_uninstall
+  StrCmp $0 $1 0 _ks_skip_old_uninstall
+  IfFileExists "$1" 0 _ks_skip_old_uninstall
+    ; _?= must be the last unquoted argument so ExecWait blocks until uninstall finishes.
+    ExecWait '"$1" /S _?=$LOCALAPPDATA\KS Download Manager'
+    Delete "$1"
+    RMDir "$LOCALAPPDATA\KS Download Manager"
+  _ks_skip_old_uninstall:
+!macroend
 
 ; After the files are in place: the app writes its host manifest next to itself and names
 ; it in HKCU\Software\Google\Chrome\NativeMessagingHosts\com.ks.downloadmanager (and under

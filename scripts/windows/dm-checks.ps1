@@ -34,14 +34,14 @@ New-Item -ItemType Directory -Force $Work | Out-Null
 $Setup = (Resolve-Path $Setup).Path
 $data = Join-Path $env:APPDATA 'com.ks.downloadmanager.dev'
 $list = Join-Path $data 'downloads.json'
-function StopApp { $p = Join-Path $env:LOCALAPPDATA 'KS Download Manager DEV\ks-download-manager.exe'; Get-Process | Where-Object { $_.Path -eq $p } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800 }
+function StopApp { $p = Join-Path $env:LOCALAPPDATA 'Garuda Downloader DEV\ks-download-manager.exe'; Get-Process | Where-Object { $_.Path -eq $p } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800 }
 function InstallSilently($file) { (Start-Process -FilePath $file -ArgumentList '/S' -Wait -PassThru).ExitCode }
 function FindExe {
-    # The DEV app installs to %LOCALAPPDATA%\KS Download Manager DEV\ks-download-manager.exe; a search is only the fallback.
-    $known = Get-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'KS Download Manager DEV\ks-download-manager.exe') -ErrorAction SilentlyContinue
+    # The DEV app installs to %LOCALAPPDATA%\Garuda Downloader DEV\ks-download-manager.exe; a search is only the fallback.
+    $known = Get-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'Garuda Downloader DEV\ks-download-manager.exe') -ErrorAction SilentlyContinue
     if ($known) { return $known }
     @("$env:LOCALAPPDATA", "$env:ProgramFiles", "${env:ProgramFiles(x86)}") |
-        ForEach-Object { Get-ChildItem -Path $_ -Filter '*.exe' -Recurse -ErrorAction SilentlyContinue | Where-Object { ($_.Name -like 'KS Download Manager DEV*.exe' -or $_.Name -eq 'ks-download-manager.exe') -and $_.Name -notlike '*uninstall*' } | Select-Object -First 1 } |
+        ForEach-Object { Get-ChildItem -Path $_ -Filter '*.exe' -Recurse -ErrorAction SilentlyContinue | Where-Object { ($_.Name -like 'Garuda Downloader DEV*.exe' -or $_.Name -eq 'ks-download-manager.exe') -and $_.Name -notlike '*uninstall*' } | Select-Object -First 1 } |
         Select-Object -First 1
 }
 $started = Get-Date
@@ -65,7 +65,7 @@ try {
     Check 'the new DEV setup installs silently over the installed build (exit 0)' { $c = InstallSilently $Setup; if ($c -eq 0) { $true } else { "exit $c" } }
     Check 'the download list is still there after the update, untouched' { $t = Get-Content $list -Raw; if (($t | ConvertFrom-Json).downloads.Count -eq 5) { $true } else { 'list changed by the install' } }
     $exe = FindExe
-    Check 'find the installed app' { if ($exe) { $true } else { 'no ks-download-manager.exe found under %LOCALAPPDATA%\KS Download Manager DEV' } }
+    Check 'find the installed app' { if ($exe) { $true } else { 'no ks-download-manager.exe found under %LOCALAPPDATA%\Garuda Downloader DEV' } }
     if ($exe) {
         Start-Process -FilePath $exe.FullName | Out-Null
         Start-Sleep -Seconds 12

@@ -2,7 +2,7 @@
 name = "ks-download-manager"
 # Placeholder. Release builds take the version from the git tag (see CLAUDE.md).
 version = "0.0.0"
-description = "KS Download Manager"
+description = "Garuda Downloader"
 authors = ["Kumar Sumit"]
 license = "MIT"
 edition = "2024"
@@ -30,12 +30,15 @@ tauri-build = { version = "2", features = [] }
 # single-instance socket and extension ID, so it installs and runs next to the production
 # app and never touches it; it offers no production updates.
 dev = []
+# The built-in self-test (src/selftest/, specs/self-test.md): only together with `dev`, so only in a
+# DEV build (tauri.dev.conf.json turns both on); lib.rs refuses to compile it without `dev`.
+ks-selftest = ["ks-utility/ks-selftest"]
 
 [dependencies]
 tauri = { version = "2", features = [] }
 engine = { path = "engine" }
 # First-party shared utilities (KS-Suite), pinned to one commit; see CLAUDE.md.
-ks-utility = { git = "https://github.com/kumasumit/ks-utility", tag = "v0.31.2", features = ["signed-update"] }
+ks-utility = { git = "https://github.com/kslabs-apps/ks-utility", tag = "v0.32.0", features = ["signed-update"] }
 # Already in Cargo.lock through tauri and the engine: no new packages.
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

@@ -1,4 +1,4 @@
-//! The macOS-only code of KS Download Manager ([per-platform plan](../../specs/plan-per-platform.md)).
+//! The macOS-only code of Garuda Downloader ([per-platform plan](../../specs/plan-per-platform.md)).
 //! The Tauri project in `shared/src-tauri` calls it through its `os` module; `desktop/windows`
 //! has the same functions for Windows. No crate beyond `tokio`: every call here uses a
 //! program that ships with macOS (`open`, `pbpaste`, `xattr`, `osascript`), with values passed
@@ -63,7 +63,7 @@ pub async fn read_clipboard() -> Option<String> {
 // ---- Mark a downloaded file as coming from the internet ----------------------------------
 
 /// The agent name macOS shows ("downloaded by …").
-const AGENT: &str = "KS Download Manager";
+const AGENT: &str = "Garuda Downloader";
 
 /// The quarantine value: flags, time (seconds since 1970, hex), agent, event ID.
 /// `0081` = quarantined, downloaded by a non-browser app (the same flags `curl` users set
@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn the_quarantine_value_names_the_app_and_the_time() {
         let v = quarantine_value(UNIX_EPOCH + Duration::from_secs(0x6543_21ab));
-        assert_eq!(v, "0081;654321ab;KS Download Manager;");
+        assert_eq!(v, "0081;654321ab;Garuda Downloader;");
     }
 
     #[test]
@@ -243,7 +243,7 @@ mod tests {
         mark(&f, "https://a.example/a.bin").unwrap();
         let out = Command::new("/usr/bin/xattr").args(["-p", "com.apple.quarantine"]).arg(&f).output().unwrap();
         let value = String::from_utf8_lossy(&out.stdout);
-        assert!(value.starts_with("0081;") && value.contains(";KS Download Manager;"), "{value}");
+        assert!(value.starts_with("0081;") && value.contains(";Garuda Downloader;"), "{value}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

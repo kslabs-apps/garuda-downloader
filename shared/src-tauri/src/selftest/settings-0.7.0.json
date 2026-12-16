@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "settings": {
+    "maxActive": 5,
+    "totalConnections": 48,
+    "perDownload": 6,
+    "speedLimit": null,
+    "folders": {
+      "video": null,
+      "audio": null,
+      "images": null,
+      "other": null
+    },
+    "preferMp4": true,
+    "language": "en",
+    "theme": "light",
+    "noticeSeen": true,
+    "clipboardPrefill": false,
+    "updateCheck": false,
+    "keepAwake": false,
+    "notify": false
+  }
+}

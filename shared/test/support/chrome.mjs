@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
-const CHROME =
+export const CHROME =
   process.env.CHROME ??
   ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "C:/Program Files/Google/Chrome/Application/chrome.exe", "/usr/bin/google-chrome"].find((p) => existsSync(p));
 export const skip = !CHROME && !process.env.CI && "no Chrome here (set CHROME)";

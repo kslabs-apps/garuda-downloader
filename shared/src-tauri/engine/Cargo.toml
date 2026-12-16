@@ -1,14 +1,14 @@
 [package]
 name = "engine"
 version = "0.0.0"
-description = "KS Download Manager download engine (no Tauri dependency)"
+description = "Garuda Downloader download engine (no Tauri dependency)"
 license = "MIT"
 edition = "2024"
 publish = false
 
 [dependencies]
 # First-party shared utilities (KS-Suite), the same commit as in src-tauri/Cargo.toml.
-ks-utility = { git = "https://github.com/kumasumit/ks-utility", tag = "v0.31.2" }
+ks-utility = { git = "https://github.com/kslabs-apps/ks-utility", tag = "v0.32.0" }
 # HTTP/1.1 only (no http2 feature), rustls TLS, no decompression features:
 # byte offsets must match the file exactly.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }

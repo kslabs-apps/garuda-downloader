@@ -1,4 +1,4 @@
-//! KS Download Manager download engine.
+//! Garuda Downloader download engine.
 //!
 //! Probe a URL, then download it over 1 to 32 separate HTTP/1.1 connections that write
 //! straight into a pre-allocated file. Connections share the work (an idle one takes half

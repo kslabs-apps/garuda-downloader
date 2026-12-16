@@ -1,5 +1,5 @@
 {
-  "name": "KS Download Manager",
+  "name": "Garuda Downloader",
   "group": "desktop",
   "icon": "hardDriveDownload",
   "platforms": ["macos", "windows", "chrome"],

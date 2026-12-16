@@ -34,7 +34,7 @@ use crate::msg::Msg;
 const DEV: bool = cfg!(feature = "dev");
 
 /// The app's name, as the downloader in the update's quarantine mark (macOS).
-const APP_NAME: &str = "KS Download Manager";
+const APP_NAME: &str = "Garuda Downloader";
 
 /// The macOS bundle identifier the update must carry (the DEV build's has `.dev`).
 const BUNDLE_ID: &str = if DEV { "com.ks.downloadmanager.dev" } else { "com.ks.downloadmanager" };

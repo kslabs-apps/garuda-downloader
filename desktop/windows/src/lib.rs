@@ -1,4 +1,4 @@
-//! The Windows-only code of KS Download Manager ([per-platform plan](../../specs/plan-per-platform.md)).
+//! The Windows-only code of Garuda Downloader ([per-platform plan](../../specs/plan-per-platform.md)).
 //! The Tauri project in `shared/src-tauri` calls it through its `os` module; `desktop/mac`
 //! has the same functions for macOS. No crate beyond `tokio` and `windows-sys` (both already
 //! in the workspace): Explorer, PowerShell and the file's alternate data stream, with values

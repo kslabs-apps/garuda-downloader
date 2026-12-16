@@ -1,8 +1,20 @@
 # Changelog
 
-All notable changes to KS Download Manager. The layout follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/) and come from git tags.
+All notable changes to Garuda Downloader (formerly KS Download Manager). The layout follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/) and come from git tags.
 
 ## [Unreleased]
+
+### Added
+
+- DEV builds test themselves in their real window (`KS_SELFTEST=1`, [specs/self-test.md](specs/self-test.md)). Production builds hold none of it.
+
+### Changed
+
+- Visible product name updated to **Garuda Downloader** (**Garuda Downloader DEV** for DEV builds); bundle ID (`com.ks.downloadmanager`), data folders, Chrome extension ID, native messaging host, and release file names stay the same.
+- Windows: the production installer silently uninstalls a prior per-user **KS Download Manager** install before installing **Garuda Downloader**, keeping your downloads and settings.
+- The name stays Latin, **Garuda Downloader**, in the Hindi interface too.
+- A release is made only after the DEV build of the same commit has passed its built-in self-test on macOS and Windows, and the production app is proved to hold no self-test.
+- Moved `ks-utility` to `v0.32.0`.
 
 ### Fixed
 

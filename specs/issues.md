@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: Issues
-description: The ledger of KS Download Manager's issues, each with its ID, when it was found, its fix and the regression test that keeps it fixed.
+description: The ledger of Garuda Downloader's issues, each with its ID, when it was found, its fix and the regression test that keeps it fixed.
 tags: [issues, regression, testing]
 ---
 

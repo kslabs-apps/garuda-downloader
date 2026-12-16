@@ -3,7 +3,7 @@
 # the app again. Tauri signs `externalBin` programs without entitlements and leaves the
 # resources (yt-dlp's folder) as they came, so this runs after `tauri build`.
 #
-#   scripts/sign-macos.sh "<path>/KS Download Manager.app" [identity]
+#   scripts/sign-macos.sh "<path>/Garuda Downloader.app" [identity]
 #
 # identity: "-" (ad-hoc, the default) or a "Developer ID Application: …" certificate
 # name from the keychain. With a real identity a secure timestamp is added, which
