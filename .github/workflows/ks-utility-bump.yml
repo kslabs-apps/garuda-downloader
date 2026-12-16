@@ -1,8 +1,8 @@
 # Moves the ks-utility pin to its newest tag, the same day it is released (ks-utility's
 # specs/release-workflow.md, "Moving to the newest ks-utility"). ks-utility's shared workflow
-# checks out dev, moves the git tag in shared/package.json and the two Cargo.toml files plus
-# both lock files, fetches the bundled programs, runs the tests below and, only when they pass, commits
-# "chore: move ks-utility to vX.Y.Z" to dev. A failure pushes nothing and opens an issue.
+# checks out main, moves the git tag in shared/package.json and the two Cargo.toml files plus
+# both lock files, fetches the bundled programs, runs the tests below and, only when they pass,
+# opens or updates a pull request to main. A failure pushes nothing and opens an issue.
 name: Move to the newest ks-utility
 
 on:
@@ -17,7 +17,7 @@ permissions: {}
 jobs:
   bump:
     permissions: { contents: write, issues: write }
-    uses: kslabs-apps/ks-utility/.github/workflows/ks-utility-bump.yml@main
+    uses: kslabs-apps/ks-utility/.github/workflows/ks-utility-bump.yml@release
     with:
       kind: tauri
       # macOS: the Rust tests use the macOS code (desktop/mac) and the Unix socket.

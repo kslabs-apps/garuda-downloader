@@ -13,6 +13,8 @@ cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
 npm run tauri build                                 # .app/.dmg
 ```
 
+The [built-in self-test](../specs/self-test.md) runs the finished DEV app in the background and prints PASS or FAIL. Run it and `scripts/prepush.sh` before a push that touches the app: CI starts no macOS job on a push or pull request (a manual CI run and every release do).
+
 ## Windows (CI)
 
 An Apple-silicon Mac cannot build or run the Windows installer, so Windows is tested on GitHub Actions (`windows-2025`):
@@ -27,6 +29,7 @@ Hands-on testing needs a Windows machine, or a Windows 11 ARM virtual machine on
 
 ```bash
 npm run test:extension        # unit tests
+npm run test:browser          # the DEV extension in a headless Chrome (macOS, Linux); leaves the DEV build in dist/
 npm run build:extension       # builds shared/extension/dist/
 npm run test:lang             # includes shared/extension/_locales
 node shared/scripts/extension-id.mjs shared/extension/dist/manifest.json ikplfdbdfikcokpegkapjdedlgifmkbe   # the fixed ID
@@ -34,4 +37,4 @@ node shared/scripts/extension-id.mjs shared/extension/dist/manifest.json ikplfdb
 
 Load it: `chrome://extensions` > **Developer mode** > **Load unpacked** > `shared/extension/dist`, after opening the desktop app once so it registers its native-messaging host. After a rebuild, press the extension's reload button. The CI run's `extension-unpacked` artifact is the same folder, built on CI.
 
-Chrome 137 and later ignore `--load-extension` in Google Chrome itself, so loading the extension from a script needs Chrome for Testing or Chromium; loading it is a hand step here.
+Chrome 137 and later ignore `--load-extension`, so `test:browser` loads the extension with the DevTools command `Extensions.loadUnpacked` into a temporary profile, with a stand-in for the app. Loading it into your own Chrome is a hand step.

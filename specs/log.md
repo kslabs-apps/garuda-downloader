@@ -1,3 +1,11 @@
+# 2026-12-16
+
+* **Update**: ks-utility pinned to `v0.32.0`; `release.yml` builds the DEV app of the same commit and gates the release on its self-test (`self-test-*`, `require-self-test`), proves the production app holds none (`scripts/check-no-selftest.mjs`) and passes `renamed-from: "KS Download Manager"` to `verify-installer` and `publish`; the Windows CI clippy covers the whole workspace with and without `ks-selftest`. The product name stays Latin in Hindi ([hindi-review](../docs/hindi-review.md)).
+* **Creation**: [Built-in self-test](self-test.md): the DEV build tests itself in its real window; `selftest-required.json` lists the steps.
+* **Update**: CI starts no macOS job on a push or pull request, and the release verifies each installer in the job that built it ([testing](../docs/testing.md), [release](../docs/release.md)).
+* **Update**: visible product renamed to Garuda Downloader (Garuda Downloader DEV), keeping `com.ks.downloadmanager`, data folders, extension ID, native messaging host, and release file names unchanged; Windows production NSIS installer adds `NSIS_HOOK_PREINSTALL` to uninstall the legacy `KS Download Manager` install first ([progress](progress.md)).
+* **Update**: `ci.yml` triggers moved to `main` and pull requests (no `dev`, no Mac CI on push/PR); `release.yml` and `ks-utility-bump.yml` call `@release` with `approve`, `environment: production`, `secrets: inherit`, `verify-installer`, `verified`, and `ci-passed-mac`.
+
 # 2026-12-14
 - Settings choices (owner, 2026-12-14): every Settings setting with a choice of values is a drop-down showing its current value (Language, Theme, Speed limit and the five On/Off settings); [UI](ui.md), [Issues](issues.md) DM-029.
 - Release: the `mac-v0.6.4` and `windows-v0.6.4` runs stopped at the changelog check (a platform tag needs a `## [macOS 0.6.4]`/`## [Windows 0.6.4]` heading; the DEV rehearsal with `platform=all` accepted `## [0.6.4]`). Nothing was published; the same tested code (`b32da42`) is released as macOS and Windows 0.6.5 with the owner's approval.

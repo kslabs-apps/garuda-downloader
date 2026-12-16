@@ -19,7 +19,7 @@ const store = createUpdateStore(
     // Rust's errors are message codes already.
     errorNote: (e) => (isMsg(e) ? { key: e.code, params: e.params } : { key: "common.error.generic" }),
   },
-  "KS Download Manager",
+  "Garuda Downloader",
 );
 
 let started = false;

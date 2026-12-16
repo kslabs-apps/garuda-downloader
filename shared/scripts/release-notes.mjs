@@ -55,27 +55,30 @@ export function notes(changelog, version, platform, mac, { dev = false } = {}) {
   if (has("mac") && !["developer-id", "ad-hoc"].includes(mac)) throw new Error(`unknown macOS signing "${mac}"`);
   const file = fileNames(version, dev);
   let out = dev
-    ? `**DEV build ${version}**, for testing by hand: it installs next to the production app (KS Download Manager DEV, with its own data, browser host and DEV extension) and never replaces it. Not a release.\n\n`
+    ? `**DEV build ${version}**, for testing by hand: it installs next to the production app (Garuda Downloader DEV, with its own data, browser host and DEV extension) and never replaces it. Not a release.\n\n`
     : "";
   out += `${changelogSection(changelog, headingOf(version, platform))}\n\n## Downloads\n\n`;
   if (has("mac")) {
     out += `### macOS 11 or later\n\n`;
     out += `- Apple silicon (M1 and later; there is no Intel build): \`${file.dmg}\`\n\n`;
-    out += `Open the disk image and drag **KS Download Manager** to **Applications**.\n\n`;
+    out += `Open the disk image and drag **Garuda Downloader** to **Applications**.\n\n`;
     if (mac === "developer-id") {
       out += `The app is signed with a Developer ID and notarised by Apple.\n\n`;
     } else {
       out += `**This build is not signed with an Apple Developer ID** (it is signed ad hoc). The first time you open it, macOS says it cannot be opened or that it is damaged. To open it:\n\n`;
       out += `1. Try to open the app once, then choose **Done** (or **Cancel**).\n`;
-      out += `2. Open **System Settings → Privacy & Security**, scroll down, and choose **Open Anyway** next to the message about KS Download Manager.\n`;
+      out += `2. Open **System Settings → Privacy & Security**, scroll down, and choose **Open Anyway** next to the message about Garuda Downloader.\n`;
       out += `3. Confirm with your password.\n\n`;
-      out += `Or, in Terminal: \`xattr -dr com.apple.quarantine "/Applications/KS Download Manager.app"\`\n\n`;
+      out += `Or, in Terminal: \`xattr -dr com.apple.quarantine "/Applications/Garuda Downloader.app"\`\n\n`;
     }
   }
   if (has("windows")) {
     out += `### Windows 10 and 11\n\n`;
     out += `- \`${file.exe}\` (installs for the current user, no administrator rights)\n\n`;
     out += `The installer is not code-signed. Windows SmartScreen shows "Windows protected your PC": choose **More info → Run anyway**.\n\n`;
+    if (!dev) {
+      out += `If you are upgrading from **KS Download Manager** and both entries remain in **Settings → Apps → Installed apps**, uninstall the older **KS Download Manager** entry (your downloads and settings are kept).\n\n`;
+    }
   }
   if (has("chrome")) {
     out += `### Chrome extension\n\n`;

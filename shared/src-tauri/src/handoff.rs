@@ -298,7 +298,8 @@ fn forward(socket: &Path, req: &Request) -> Reply {
     if matches!(req, Request::Ping { .. }) {
         return Reply::err("app_not_running");
     }
-    if !start_app() {
+    // A self-test has its own app: starting the installed one would show its window.
+    if crate::selftest::data_dir().is_some() || !start_app() {
         return Reply::err("app_not_found");
     }
     let deadline = Instant::now() + START_WAIT;
@@ -427,11 +428,16 @@ pub fn socket_path(data_dir: &Path) -> PathBuf {
 }
 
 /// Windows: the pipe `\\.\pipe\com.ks.downloadmanager-<user name>`, the same for the host
-/// and the app (the data folder is not used). The name only keeps two users' copies apart;
+/// and the app (the data folder is only used in a self-test). The name only keeps two users' copies apart;
 /// who is at the other end is checked on every connection ([`win::other_end_is_same_user`]).
 #[cfg(windows)]
-pub fn socket_path(_data_dir: &Path) -> PathBuf {
-    pipe_name(&std::env::var("USERNAME").unwrap_or_default())
+pub fn socket_path(data_dir: &Path) -> PathBuf {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    // A self-test answers on a pipe of its own, named by its folder.
+    if crate::selftest::data_dir().is_some() {
+        return pipe_name(&format!("{user}-{}", data_dir.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy()));
+    }
+    pipe_name(&user)
 }
 
 #[cfg(windows)]
@@ -489,6 +495,9 @@ fn check_private_dir(dir: &Path, uid: u32) -> io::Result<()> {
 /// The data folder the app uses (Tauri's `app_data_dir`), computed without Tauri for host
 /// mode: `~/Library/Application Support/com.ks.downloadmanager` on macOS.
 pub fn data_dir_without_tauri() -> Option<PathBuf> {
+    if let Some(dir) = crate::selftest::data_dir() {
+        return Some(dir);
+    }
     #[cfg(target_os = "macos")]
     {
         Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support").join(BUNDLE_ID))
@@ -902,10 +911,10 @@ fn is_temporary_location(exe: &Path) -> bool {
     s.starts_with("/Volumes/") || s.contains("/AppTranslocation/")
 }
 
-fn manifest_json(exe: &Path) -> String {
+pub(crate) fn manifest_json(exe: &Path) -> String {
     let v = serde_json::json!({
         "name": HOST_NAME,
-        "description": "KS Download Manager",
+        "description": "Garuda Downloader",
         "path": exe,
         "type": "stdio",
         "allowed_origins": [origin()],
@@ -1160,14 +1169,14 @@ mod tests {
 
     #[test]
     fn no_manifest_from_a_disk_image_or_a_translocated_copy() {
-        let dmg = Path::new("/Volumes/KS Download Manager/KS Download Manager.app/Contents/MacOS/ks-download-manager");
-        let moved = Path::new("/private/var/folders/x1/abc/T/AppTranslocation/0A1B-2C3D/d/KS Download Manager.app/Contents/MacOS/ks-download-manager");
+        let dmg = Path::new("/Volumes/Garuda Downloader/Garuda Downloader.app/Contents/MacOS/ks-download-manager");
+        let moved = Path::new("/private/var/folders/x1/abc/T/AppTranslocation/0A1B-2C3D/d/Garuda Downloader.app/Contents/MacOS/ks-download-manager");
         assert!(is_temporary_location(dmg));
         assert!(is_temporary_location(moved));
         assert_eq!(install_manifest(dmg).unwrap(), None);
         assert_eq!(install_manifest(moved).unwrap(), None);
-        assert!(!is_temporary_location(Path::new("/Applications/KS Download Manager.app/Contents/MacOS/ks-download-manager")));
-        assert!(!is_temporary_location(Path::new("/Users/a/Applications/KS Download Manager.app/Contents/MacOS/ks-download-manager")));
+        assert!(!is_temporary_location(Path::new("/Applications/Garuda Downloader.app/Contents/MacOS/ks-download-manager")));
+        assert!(!is_temporary_location(Path::new("/Users/a/Applications/Garuda Downloader.app/Contents/MacOS/ks-download-manager")));
     }
 
     /// The manifest each browser's folder gets: created with its folder, rewritten only when
@@ -1178,7 +1187,7 @@ mod tests {
         assert_eq!(MAC_BROWSERS, ["Google/Chrome", "Microsoft Edge"]);
         let dir = std::env::temp_dir().join(format!("ks-hosts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let exe = Path::new("/Applications/KS Download Manager.app/Contents/MacOS/ks-download-manager");
+        let exe = Path::new("/Applications/Garuda Downloader.app/Contents/MacOS/ks-download-manager");
         let file = write_manifest_in(&dir.join("NativeMessagingHosts"), exe).unwrap();
         assert_eq!(file, dir.join(format!("NativeMessagingHosts/{HOST_NAME}.json")));
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -1227,12 +1236,20 @@ mod tests {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
+    /// The identity of the variant under test, written out: the production value is pinned literally
+    /// in a production build, the DEV value in a DEV build (`the_bundle_id_is_the_apps_identifier`
+    /// ties each to its configuration file).
+    #[cfg(all(windows, not(feature = "dev")))]
+    const IDENTITY: &str = "com.ks.downloadmanager";
+    #[cfg(all(windows, feature = "dev"))]
+    const IDENTITY: &str = "com.ks.downloadmanager.dev";
+
     #[cfg(windows)]
     #[test]
     fn the_pipe_is_local_and_named_per_user() {
-        assert_eq!(pipe_name("Asha"), PathBuf::from(r"\\.\pipe\com.ks.downloadmanager-Asha"));
-        assert_eq!(pipe_name(r"PC\Asha"), PathBuf::from(r"\\.\pipe\com.ks.downloadmanager-PC_Asha"));
-        assert_eq!(pipe_name(""), PathBuf::from(r"\\.\pipe\com.ks.downloadmanager-unknown"));
+        assert_eq!(pipe_name("Asha"), PathBuf::from(format!(r"\\.\pipe\{IDENTITY}-Asha")));
+        assert_eq!(pipe_name(r"PC\Asha"), PathBuf::from(format!(r"\\.\pipe\{IDENTITY}-PC_Asha")));
+        assert_eq!(pipe_name(""), PathBuf::from(format!(r"\\.\pipe\{IDENTITY}-unknown")));
         let user = std::env::var("USERNAME").unwrap();
         assert_eq!(socket_path(Path::new(r"C:\ignored")), pipe_name(&user));
     }
@@ -1298,11 +1315,11 @@ mod tests {
         let key = format!(r"HKCU\Software\KSDM-test-{}-{nanos}", std::process::id());
         let dir = std::env::temp_dir().join(format!("ks-reg-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("KS Download Manager.exe");
+        let exe = dir.join("Garuda Downloader.exe");
         std::fs::write(&exe, b"").unwrap();
 
         let file = register_windows(&exe, &key).unwrap();
-        assert_eq!(file, dir.join("com.ks.downloadmanager.json"));
+        assert_eq!(file, dir.join(format!("{IDENTITY}.json")));
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(v["path"], exe.to_str().unwrap());
         assert_eq!(v["allowed_origins"], serde_json::json!([origin()]));

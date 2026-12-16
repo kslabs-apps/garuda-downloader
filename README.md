@@ -1,4 +1,4 @@
-# KS Download Manager
+# Garuda Downloader
 
 [हिंदी में पढ़ें](README.hi.md) · English
 
@@ -6,7 +6,7 @@
 
 ## What it does
 
-KS Download Manager downloads images, audio and video, and is built for speed: it fetches each file over many connections at once. It also downloads single videos and whole playlists from YouTube and other video sites, and a Chrome or Edge extension hands your browser downloads to it. It is free, with no ads and no tracking.
+Garuda Downloader downloads images, audio and video, and is built for speed: it fetches each file over many connections at once. It also downloads single videos and whole playlists from YouTube and other video sites, and a Chrome or Edge extension hands your browser downloads to it. It is free, with no ads and no tracking.
 
 ## Platforms
 
@@ -20,7 +20,7 @@ KS Download Manager downloads images, audio and video, and is built for speed: i
 
 Every version is on the [Releases page](https://github.com/kslabs-apps/garuda-downloader/releases), with a `SHA256SUMS` file. To check a download, compare its checksum with the line for that file: on macOS run `shasum -a 256 <file>`; on Windows run `Get-FileHash -Algorithm SHA256 <file>` in PowerShell. The two must match.
 
-**macOS:** open the `.dmg` and drag **KS Download Manager** to **Applications**, then open it from Applications (not from the disk image). If macOS says it cannot be opened or is damaged, try once, then open **System Settings → Privacy & Security**, choose **Open Anyway** next to KS Download Manager and confirm. Or run in Terminal: `xattr -dr com.apple.quarantine "/Applications/KS Download Manager.app"`.
+**macOS:** open the `.dmg` and drag **Garuda Downloader** to **Applications**, then open it from Applications (not from the disk image). If macOS says it cannot be opened or is damaged, try once, then open **System Settings → Privacy & Security**, choose **Open Anyway** next to Garuda Downloader and confirm. Or run in Terminal: `xattr -dr com.apple.quarantine "/Applications/Garuda Downloader.app"`.
 
 **Windows:** run `…-windows-x64-setup.exe`. SmartScreen says "Windows protected your PC" because the installer is not code-signed: choose **More info → Run anyway**. It installs for your user only, without administrator rights.
 
@@ -75,7 +75,7 @@ You are responsible for having the right to download what you request. The app d
 
 ## Uninstall and where your data lives
 
-- **Windows:** **Settings → Apps → Installed apps → KS Download Manager → Uninstall.** This also removes the app's Chrome and Edge registrations. Settings and the list are in `%APPDATA%\com.ks.downloadmanager`.
+- **Windows:** **Settings → Apps → Installed apps → Garuda Downloader → Uninstall.** This also removes the app's Chrome and Edge registrations. Settings and the list are in `%APPDATA%\com.ks.downloadmanager`.
 - **macOS:** drag the app to the Bin. Settings and the list are in `~/Library/Application Support/com.ks.downloadmanager`. Chrome's and Edge's small registration files stay behind and do nothing without the app; you can delete `com.ks.downloadmanager.json` from the `NativeMessagingHosts` folders of Chrome and Edge.
 - **The extension:** remove it from `chrome://extensions`.
 - Downloaded files stay where you saved them; uninstalling never deletes them.

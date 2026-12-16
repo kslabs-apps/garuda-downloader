@@ -1,10 +1,10 @@
 {
-  "extName": {"message": "KS Download Manager"},
-  "extDescription": {"message": "वीडियो, इमेज और डाउनलोड KS Download Manager डेस्कटॉप ऐप को भेजता है। ब्राउज़र के डाउनलोड ज़रूरी कुकी के साथ ऐप में जाते हैं।"},
+  "extName": {"message": "Garuda Downloader"},
+  "extDescription": {"message": "वीडियो, इमेज और डाउनलोड Garuda Downloader डेस्कटॉप ऐप को भेजता है। ब्राउज़र के डाउनलोड ज़रूरी कुकी के साथ ऐप में जाते हैं।"},
   "download": {"message": "डाउनलोड करें"},
   "sending": {"message": "भेज रहे हैं…"},
   "sent": {"message": "ऐप को भेज दिया"},
-  "menuVideoLink": {"message": "KS Download Manager से वीडियो डाउनलोड करें"},
+  "menuVideoLink": {"message": "Garuda Downloader से वीडियो डाउनलोड करें"},
   "statusConnected": {"message": "ऐप से कनेक्ट है।"},
   "statusNotRunning": {"message": "ऐप खुला नहीं है। कुछ डाउनलोड करने पर यह खुल जाएगा।"},
   "statusNotInstalled": {"message": "डेस्कटॉप ऐप नहीं मिला। इसे इंस्टॉल करें और एक बार खोलें।"},

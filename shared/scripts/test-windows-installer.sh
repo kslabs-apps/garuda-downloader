@@ -10,9 +10,9 @@ export MSYS_NO_PATHCONV=1 # keep /S and /ve as they are, not as paths (so Window
 SETUP=${1:?setup.exe}
 # KSDM_DEV=1: the DEV build (tauri.dev.conf.json), with its own identity everywhere.
 if [ -n "${KSDM_DEV:-}" ]; then
-  ID=com.ks.downloadmanager.dev NAME="KS Download Manager DEV" EXT=mhgmalnfheamcgcongjgdmepagonmmbc
+  ID=com.ks.downloadmanager.dev NAME="Garuda Downloader DEV" EXT=mhgmalnfheamcgcongjgdmepagonmmbc
 else
-  ID=com.ks.downloadmanager NAME="KS Download Manager" EXT=ikplfdbdfikcokpegkapjdedlgifmkbe
+  ID=com.ks.downloadmanager NAME="Garuda Downloader" EXT=ikplfdbdfikcokpegkapjdedlgifmkbe
 fi
 KEY="HKCU\Software\Google\Chrome\NativeMessagingHosts\\$ID"
 EDGE_KEY="HKCU\Software\Microsoft\Edge\NativeMessagingHosts\\$ID"

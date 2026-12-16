@@ -4,8 +4,8 @@
 
 use std::ffi::OsStr;
 
-/// A blocking command for `program`. Only Windows code needs it so far.
-#[cfg_attr(not(windows), expect(dead_code))]
+/// A blocking command for `program`. Only Windows code and the self-test need it so far.
+#[cfg_attr(not(any(windows, feature = "ks-selftest")), expect(dead_code))]
 pub fn std(program: impl AsRef<OsStr>) -> std::process::Command {
     crate::os::command_std(program)
 }

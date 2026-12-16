@@ -7,7 +7,7 @@ tags: [clean-room, policy, licensing]
 
 # Clean-room rule
 
-KS Download Manager is an independent implementation. Other download managers are used only to understand what users expect, never as a source of code or assets.
+Garuda Downloader is an independent implementation. Other download managers are used only to understand what users expect, never as a source of code or assets.
 
 ## Allowed
 - Using the reference apps as an ordinary user, and reading their public feature pages and user documentation, to learn **what** they do.

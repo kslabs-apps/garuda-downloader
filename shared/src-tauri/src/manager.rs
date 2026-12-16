@@ -2377,8 +2377,33 @@ mod tests {
     }
 
     /// A link that fails at once without any network: nothing listens on port 9 here.
+    /// A download that fails at once and the same way on every system: a server of the test's own
+    /// that answers 404 to everything. (A closed port fails in a few milliseconds on macOS, but
+    /// Windows takes about 2 s per try and address, which made the tests depend on the network stack.)
     fn refused(r: Record) -> Record {
-        Record { url: format!("http://127.0.0.1:9/{}", r.name), ..r }
+        Record { url: format!("http://{}/{}", not_found_server(), r.name), ..r }
+    }
+
+    /// The address of the 404 server, started once for the whole test run (threads of its own, so it
+    /// outlives each test's runtime).
+    fn not_found_server() -> std::net::SocketAddr {
+        use std::io::{Read, Write};
+        static ADDR: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
+        *ADDR.get_or_init(|| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    std::thread::spawn(move || {
+                        let mut stream = stream;
+                        let mut buf = [0u8; 4096];
+                        let _ = stream.read(&mut buf);
+                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    });
+                }
+            });
+            addr
+        })
     }
 
     fn with_settings(dir: &Path, s: Settings) {
@@ -2436,18 +2461,22 @@ mod tests {
         store::save(&file, &records, 4, &[Queue { id: 1, name: "Later".into() }]).unwrap();
         let log = Arc::new(Log::default());
         let m = Manager::new(file, log.clone());
-        m.restored.store(true, Ordering::SeqCst);
+        // Nothing starts before the list is restored, so all three are waiting when the first slot is
+        // given out. (Resuming them one by one let the first, refused at once, finish before the
+        // second and third were asked for, and the order then depended on timing.)
         for id in [1, 2, 3] {
             m.resume(id).unwrap();
-            let running = m.list().iter().filter(|r| r.status == Status::Downloading).count();
-            assert!(running <= 1, "never more than the cap");
+            assert!(m.list().iter().all(|r| r.status != Status::Downloading), "not before the restore");
         }
+        m.restored.store(true, Ordering::SeqCst);
+        m.schedule();
+        let running = m.list().iter().filter(|r| r.status == Status::Downloading).count();
+        assert!(running <= 1, "never more than the cap");
         wait_until(&m, |l| l.iter().all(|r| r.status == Status::Failed)).await;
         let mut started: Vec<String> = log.0.lock().unwrap().iter().filter(|e| e.ends_with("Downloading")).cloned().collect();
         started.dedup(); // a start and the probe result each send the record
-        // 1 started at once (it was the only one waiting); then the main queue by date
-        // added (3 before 2).
-        assert_eq!(started, ["changed 1 Downloading", "changed 3 Downloading", "changed 2 Downloading"]);
+        // The main queue first, by date added (3 before 2), then the queue "Later" (1).
+        assert_eq!(started, ["changed 3 Downloading", "changed 2 Downloading", "changed 1 Downloading"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2866,7 +2895,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn quarantined(f: &Path) -> bool {
         let out = std::process::Command::new("/usr/bin/xattr").args(["-p", "com.apple.quarantine"]).arg(f).output().unwrap();
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains(";KS Download Manager;")
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains(";Garuda Downloader;")
     }
 
     /// The file carries the Mark of the Web, Internet zone (Windows).

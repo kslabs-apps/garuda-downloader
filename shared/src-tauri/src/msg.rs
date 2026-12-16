@@ -143,13 +143,21 @@ mod tests {
         };
         let (en, hi) = (read("en"), read("hi"));
         let mut codes = vec![(SAVED_TEXT.to_owned(), vec!["text".to_owned()])];
-        for f in std::fs::read_dir(dir.join("src")).unwrap().flatten() {
-            let text = std::fs::read_to_string(f.path()).unwrap();
-            for part in text.split("msg!(\"").skip(1) {
-                let code = &part[..part.find('"').unwrap()];
-                let call = &part[..part.find(')').unwrap_or(part.len())];
-                let params = call.split(", ").skip(1).filter_map(|p| p.split(" = ").next()).map(str::to_owned).collect();
-                codes.push((code.to_owned(), params));
+        let mut stack = vec![dir.join("src")];
+        while let Some(folder) = stack.pop() {
+            for f in std::fs::read_dir(folder).unwrap().flatten() {
+                let path = f.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(path).unwrap();
+                    for part in text.split("msg!(\"").skip(1) {
+                        let code = &part[..part.find('"').unwrap()];
+                        let call = &part[..part.find(')').unwrap_or(part.len())];
+                        let params = call.split(", ").skip(1).filter_map(|p| p.split(" = ").next()).map(str::to_owned).collect();
+                        codes.push((code.to_owned(), params));
+                    }
+                }
             }
         }
         assert!(codes.len() > 50, "found {} codes", codes.len());

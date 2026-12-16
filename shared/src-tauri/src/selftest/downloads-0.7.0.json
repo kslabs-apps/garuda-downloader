@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "next_id": 12,
+  "downloads": [
+    {
+      "id": 3,
+      "kind": "file",
+      "url": "https://example.com/old/finished.zip",
+      "name": "finished.zip",
+      "path": "@DOWNLOADS@finished.zip",
+      "category": "other",
+      "status": "finished",
+      "size": 11,
+      "received": 11,
+      "resumable": true,
+      "error": null,
+      "errorCode": null,
+      "addedAt": 1790000000000,
+      "mediaRead": false
+    },
+    {
+      "id": 5,
+      "kind": "file",
+      "url": "https://example.com/old/paused.iso",
+      "name": "paused.iso",
+      "path": "@DOWNLOADS@paused.iso",
+      "category": "other",
+      "status": "paused",
+      "size": 1000,
+      "received": 400,
+      "resumable": true,
+      "error": null,
+      "errorCode": null,
+      "addedAt": 1790000001000,
+      "queue": 1,
+      "mediaRead": false
+    },
+    {
+      "id": 9,
+      "kind": "video",
+      "url": "https://example.com/watch?v=old",
+      "name": "failed.mp4",
+      "path": "@DOWNLOADS@failed.mp4",
+      "category": "video",
+      "status": "failed",
+      "size": null,
+      "received": 0,
+      "resumable": true,
+      "error": {
+        "code": "error.interrupted",
+        "params": {}
+      },
+      "errorCode": null,
+      "addedAt": 1790000002000,
+      "playlist": {
+        "id": 8,
+        "title": "Old playlist",
+        "index": 1
+      },
+      "height": 720,
+      "mediaRead": false
+    }
+  ],
+  "queues": [
+    {
+      "id": 1,
+      "name": "Night"
+    }
+  ]
+}

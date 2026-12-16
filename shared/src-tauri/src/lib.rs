@@ -1,4 +1,4 @@
-//! KS Download Manager desktop shell: the window, the commands the interface calls, and
+//! Garuda Downloader desktop shell: the window, the commands the interface calls, and
 //! the events it listens to. Downloading is done by the `engine` crate (src-tauri/engine);
 //! the list and the running downloads are kept by [`manager::Manager`].
 
@@ -19,12 +19,30 @@ mod msg;
 mod open;
 mod os;
 mod picker;
+#[cfg(feature = "ks-selftest")]
+mod selftest;
 mod settings;
 mod store;
 #[cfg(test)]
 mod testlinks;
 mod video;
 
+// The self-test ships only in a DEV build: a production build with it does not compile.
+#[cfg(all(feature = "ks-selftest", not(feature = "dev")))]
+compile_error!("the feature ks-selftest needs the feature dev: a production build never holds the self-test");
+
+/// Without the feature there is no self-test, so the app always uses the user's own folders.
+#[cfg(not(feature = "ks-selftest"))]
+mod selftest {
+    pub const fn data_dir() -> Option<std::path::PathBuf> {
+        None
+    }
+    pub const fn downloads_dir() -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tauri::window::Color;
@@ -93,9 +111,14 @@ async fn clipboard_link(m: Downloads<'_>) -> Result<Option<String>, msg::Msg> {
     Ok(clipboard::link().await)
 }
 
+/// The system Downloads folder (in a self-test, its own).
+fn downloads_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
+    selftest::downloads_dir().map_or_else(|| app.path().download_dir(), Ok)
+}
+
 #[tauri::command]
 fn default_folder(app: AppHandle) -> Result<String, msg::Msg> {
-    let dir = app.path().download_dir().map_err(|e| msg!("error.noDownloadsFolder", detail = e))?;
+    let dir = downloads_dir(&app).map_err(|e| msg!("error.noDownloadsFolder", detail = e))?;
     Ok(dir.to_string_lossy().into_owned())
 }
 
@@ -368,7 +391,7 @@ fn notify(app: AppHandle, m: Downloads<'_>, title: String, body: String) -> Resu
     app.notification().builder().title(title).body(body).show().map_err(|e| msg!("error.notify", detail = e))
 }
 
-/// Help ▸ KS Download Manager Help: the README on GitHub, in the default browser. A fixed
+/// Help ▸ Garuda Downloader Help: the README on GitHub, in the default browser. A fixed
 /// address only; the interface cannot pass one.
 #[tauri::command]
 fn open_help() -> Result<(), msg::Msg> {
@@ -441,6 +464,10 @@ fn confirm_quit(app: &AppHandle) -> bool {
 }
 
 fn bring_forward(app: &AppHandle) {
+    // A self-test's window stays behind the others and never takes the focus.
+    if selftest::data_dir().is_some() {
+        return;
+    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -496,6 +523,12 @@ pub fn run() {
         let done = std::env::current_exe().and_then(|exe| handoff::install_manifest(&exe));
         std::process::exit(if done.is_ok() { 0 } else { 1 });
     }
+    #[cfg_attr(not(feature = "ks-selftest"), expect(unused_mut))]
+    let mut context = tauri::generate_context!();
+    #[cfg(feature = "ks-selftest")]
+    let selftest = selftest::start(&mut context);
+    #[cfg(all(feature = "ks-selftest", target_os = "macos"))]
+    let in_background = selftest.is_some();
     // The extension's socket is also the single-instance lock: a second copy shows the
     // first one's window and exits.
     let socket = handoff::data_dir_without_tauri().map(|d| handoff::socket_path(&d));
@@ -523,15 +556,20 @@ pub fn run() {
         None => None,
     };
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // macOS: a self-test is not brought to the front at its start (and cannot be, below).
+    #[cfg(all(feature = "ks-selftest", target_os = "macos"))]
+    let builder = builder.activate_ignoring_other_apps(!in_background);
+    #[cfg_attr(not(all(feature = "ks-selftest", target_os = "macos")), expect(unused_mut))]
+    let mut app = builder
         .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
-            let data = app.path().app_data_dir()?;
+            let data = selftest::data_dir().map_or_else(|| app.path().app_data_dir(), Ok)?;
             let manager = Manager::new(store::path(&data), Arc::new(WindowEvents(app.handle().clone())));
             if let Some(tools) = video_tools(app, &data) {
                 manager.set_video_tools(Arc::new(tools));
             }
-            if let Ok(d) = app.path().download_dir() {
+            if let Ok(d) = downloads_dir(app.handle()) {
                 manager.set_default_folder(d);
             }
             app.manage(manager.clone());
@@ -589,11 +627,15 @@ pub fn run() {
                 let handler = Arc::new(ExtensionRequests(app.handle().clone()));
                 tauri::async_runtime::spawn(handoff::serve(listener, path, handler));
             }
-            if let Ok(exe) = std::env::current_exe()
+            // A self-test leaves the browsers alone.
+            if selftest::data_dir().is_none()
+                && let Ok(exe) = std::env::current_exe()
                 && let Err(e) = handoff::install_manifest(&exe)
             {
                 eprintln!("could not register with Chrome: {e}");
             }
+            #[cfg(feature = "ks-selftest")]
+            let tested = manager.clone();
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(manager::TICK);
@@ -627,12 +669,16 @@ pub fn run() {
                 window.set_background_color(Some(background(theme)))?;
                 // The DEV build says so in its title bar too (its name and icon already do).
                 #[cfg(feature = "dev")]
-                window.set_title("KS Download Manager DEV")?;
+                window.set_title("Garuda Downloader DEV")?;
                 // Windows 11: the Mica material in the title bar, as Windows' own apps have.
                 // Windows 10 has no Mica and refuses it; the title bar then stays as it was.
                 #[cfg(windows)]
                 let _ = window.set_effects(tauri::window::EffectsBuilder::new().effect(tauri::window::Effect::Mica).build());
                 window.show()?;
+            }
+            #[cfg(feature = "ks-selftest")]
+            if let Some(test) = selftest {
+                test.run(app.handle().clone(), tested);
             }
             Ok(())
         })
@@ -698,8 +744,15 @@ pub fn run() {
             remove_leftover_files,
             quit,
         ])
-        .build(tauri::generate_context!())
-        .expect("error while building KS Download Manager");
+        .build(context)
+        .expect("error while building Garuda Downloader");
+    // The window library asks macOS to activate every app at its start, and since macOS 14 the system
+    // may agree whatever the flag above says. An app with this policy can never be activated (an
+    // accessory one can); its windows still draw.
+    #[cfg(all(feature = "ks-selftest", target_os = "macos"))]
+    if in_background {
+        app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+    }
 
     app.run(|app, event| {
         // Cmd+Q / the app menu: same confirmation as closing the window. `code` is set
