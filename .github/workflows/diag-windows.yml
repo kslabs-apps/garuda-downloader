@@ -1,0 +1,34 @@
+# A diagnostic, run by hand (Actions > Diagnostic Windows download > Run workflow): downloads the real 0.6.1
+# SHA256SUMS (420 bytes) with the engine on a Windows runner and prints each step's timing, to find DM-009's
+# 15 s stall without the laptop. It builds nothing that is shipped.
+# Runner images are named versions, never -latest; actions are pinned to a full commit SHA.
+name: Diagnostic Windows download
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  timing:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: curl for comparison
+        shell: pwsh
+        run: |
+          curl.exe -s -o NUL -w "curl: %{time_connect}s connect, %{time_appconnect}s TLS, %{time_total}s total`n" -L https://github.com/kslabs-apps/garuda-downloader/releases/download/v0.6.1/SHA256SUMS
+      - name: Engine, four connections then one
+        shell: pwsh
+        working-directory: shared/src-tauri
+        run: |
+          cargo build -q -p engine --example fetch
+          foreach ($n in 4, 1, 4) {
+            $t = Get-Date
+            ./target/debug/examples/fetch.exe https://github.com/kslabs-apps/garuda-downloader/releases/download/v0.6.1/SHA256SUMS "$env:RUNNER_TEMP/SHA256SUMS" $n
+            "connections ${n}: " + ((Get-Date) - $t).TotalSeconds + " s"
+            Remove-Item "$env:RUNNER_TEMP/SHA256SUMS*" -Force -ErrorAction SilentlyContinue
+          }

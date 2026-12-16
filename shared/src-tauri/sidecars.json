@@ -1,0 +1,36 @@
+{
+  "comment": "Bundled programs, pinned by version and SHA-256. Fetched and checked by scripts/sidecars.mjs; ffmpeg is built from source by scripts/build-ffmpeg.sh. See specs/video-playlists.md.",
+  "yt-dlp": {
+    "version": "2026.11.23",
+    "macos": {
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_macos.zip",
+      "sha256": "43fc87fc581f64b48c366ce20b9cacb9c2949cc1ac4b9eca56fe25ac52dbb63b"
+    },
+    "windows": {
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_win.zip",
+      "sha256": "824860984b96ca01de09f98f7bfd74ed7bbdce72a3340b51af8b9dc5ee037a5f"
+    }
+  },
+  "deno": {
+    "version": "2.9.8",
+    "aarch64-apple-darwin": {
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
+      "sha256": "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e"
+    },
+    "x86_64-pc-windows-msvc": {
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip",
+      "sha256": "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf"
+    }
+  },
+  "ffmpeg": {
+    "version": "9.1",
+    "source": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+    "sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
+  },
+  "zlib": {
+    "comment": "Windows ffmpeg only (macOS links the system zlib).",
+    "version": "1.3.2",
+    "source": "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.xz",
+    "sha256": "d7a0654783a4da529d1bb793b7ad9c3318020af77667bcae35f95d0e42a792f3"
+  }
+}
