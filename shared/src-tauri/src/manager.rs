@@ -2377,8 +2377,33 @@ mod tests {
     }
 
     /// A link that fails at once without any network: nothing listens on port 9 here.
+    /// A download that fails at once and the same way on every system: a server of the test's own
+    /// that answers 404 to everything. (A closed port fails in a few milliseconds on macOS, but
+    /// Windows takes about 2 s per try and address, which made the tests depend on the network stack.)
     fn refused(r: Record) -> Record {
-        Record { url: format!("http://127.0.0.1:9/{}", r.name), ..r }
+        Record { url: format!("http://{}/{}", not_found_server(), r.name), ..r }
+    }
+
+    /// The address of the 404 server, started once for the whole test run (threads of its own, so it
+    /// outlives each test's runtime).
+    fn not_found_server() -> std::net::SocketAddr {
+        use std::io::{Read, Write};
+        static ADDR: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
+        *ADDR.get_or_init(|| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    std::thread::spawn(move || {
+                        let mut stream = stream;
+                        let mut buf = [0u8; 4096];
+                        let _ = stream.read(&mut buf);
+                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    });
+                }
+            });
+            addr
+        })
     }
 
     fn with_settings(dir: &Path, s: Settings) {

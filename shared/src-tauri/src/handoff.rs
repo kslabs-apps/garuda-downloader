@@ -1236,12 +1236,20 @@ mod tests {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
+    /// The identity of the variant under test, written out: the production value is pinned literally
+    /// in a production build, the DEV value in a DEV build (`the_bundle_id_is_the_apps_identifier`
+    /// ties each to its configuration file).
+    #[cfg(all(windows, not(feature = "dev")))]
+    const IDENTITY: &str = "com.ks.downloadmanager";
+    #[cfg(all(windows, feature = "dev"))]
+    const IDENTITY: &str = "com.ks.downloadmanager.dev";
+
     #[cfg(windows)]
     #[test]
     fn the_pipe_is_local_and_named_per_user() {
-        assert_eq!(pipe_name("Asha"), PathBuf::from(r"\\.\pipe\com.ks.downloadmanager-Asha"));
-        assert_eq!(pipe_name(r"PC\Asha"), PathBuf::from(r"\\.\pipe\com.ks.downloadmanager-PC_Asha"));
-        assert_eq!(pipe_name(""), PathBuf::from(r"\\.\pipe\com.ks.downloadmanager-unknown"));
+        assert_eq!(pipe_name("Asha"), PathBuf::from(format!(r"\\.\pipe\{IDENTITY}-Asha")));
+        assert_eq!(pipe_name(r"PC\Asha"), PathBuf::from(format!(r"\\.\pipe\{IDENTITY}-PC_Asha")));
+        assert_eq!(pipe_name(""), PathBuf::from(format!(r"\\.\pipe\{IDENTITY}-unknown")));
         let user = std::env::var("USERNAME").unwrap();
         assert_eq!(socket_path(Path::new(r"C:\ignored")), pipe_name(&user));
     }
@@ -1311,7 +1319,7 @@ mod tests {
         std::fs::write(&exe, b"").unwrap();
 
         let file = register_windows(&exe, &key).unwrap();
-        assert_eq!(file, dir.join("com.ks.downloadmanager.json"));
+        assert_eq!(file, dir.join(format!("{IDENTITY}.json")));
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(v["path"], exe.to_str().unwrap());
         assert_eq!(v["allowed_origins"], serde_json::json!([origin()]));
