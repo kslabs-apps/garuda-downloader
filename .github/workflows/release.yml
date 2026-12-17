@@ -18,9 +18,8 @@
 #                  is attested and nothing is ever published; the files and the notes stay as
 #                  workflow artifacts for the owner to test by hand.
 #
-# Self-test (specs/self-test.md, ks-utility's "Self-test gate"): a release also builds the DEV
-# app of the same commit (not uploaded) and its self-test must pass on each system before anything is
-# drafted; the production app is proved to hold no self-test (scripts/check-no-selftest.mjs).
+# Self-test (specs/self-test.md): run on real devices before the tag, not here; the production app is
+# proved to hold none (scripts/check-no-selftest.mjs).
 #
 # Our own environment variables start with KSDM_: tools read some plain names by
 # themselves (zip reads $KSDM_EXT_ZIP as options, make imports every variable).
@@ -159,8 +158,6 @@ jobs:
       # The DEV build (a rehearsal) adds the DEV overlay: its own identifier, name and icon.
       # The DEV overlay turns on `dev` and the self-test feature (specs/self-test.md); a production build never holds it.
       KSDM_CONFIG: ${{ needs.check.outputs.variant == 'dev' && '--config src-tauri/tauri.dev.conf.json' || '' }}
-      # The DEV build of the same commit, whose self-test must pass before anything is drafted (a path in shared/).
-      KSDM_SELFTEST_DMG: ${{ needs.check.outputs.variant != 'dev' && format('release-dev/ks-download-manager-dev-{0}-macos-arm64.dmg', needs.check.outputs.version) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -321,22 +318,9 @@ jobs:
           compression-level: 0
           path: shared/release/
           if-no-files-found: error
-      # Not uploaded, and never signed with a Developer ID.
-      - name: Build the DEV app of the same commit, with the self-test
-        if: needs.check.outputs.variant != 'dev'
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "off"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-        run: |
-          npm run tauri build -- --target aarch64-apple-darwin --bundles app --config src-tauri/tauri.dev.conf.json
-          DEV="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Garuda Downloader DEV.app"
-          sh scripts/sign-macos.sh "$DEV" -
-          mkdir -p release-dev
-          sh scripts/make-dmg.sh "$DEV" "$KSDM_SELFTEST_DMG"
       # ks-utility's checks of the file just uploaded (version and identity against the previous
-      # release, install, start, clean exit, uninstall), then the DEV build's self-test; the publish
-      # job then needs no second runner for them.
-      - name: Verify the disk image, and the self-test
+      # release, install, start, uninstall); the publish job then needs no second runner for them.
+      - name: Verify the disk image
         id: verify
         uses: kslabs-apps/ks-utility/.github/actions/verify-installer@release
         with:
@@ -344,10 +328,6 @@ jobs:
           tag: ${{ needs.check.outputs.tag }}
           version: ${{ needs.check.outputs.version }}
           variant: ${{ needs.check.outputs.variant }}
-          self-test-app: ks-download-manager
-          # A DEV build tests its own installer (empty here); a release, the DEV build of the same commit.
-          self-test-file: ${{ env.KSDM_SELFTEST_DMG && format('shared/{0}', env.KSDM_SELFTEST_DMG) || '' }}
-          self-test-timeout: "300"
           renamed-from: "KS Download Manager"
 
   extension:
@@ -462,8 +442,6 @@ jobs:
       KSDM_CONFIG: ${{ needs.check.outputs.variant == 'dev' && '--config src-tauri/tauri.dev.conf.json' || '' }}
       # The installer test checks the DEV identity in a DEV build.
       KSDM_DEV: ${{ needs.check.outputs.variant == 'dev' && '1' || '' }}
-      # The DEV build of the same commit, whose self-test must pass before anything is drafted (a path in shared/).
-      KSDM_SELFTEST_SETUP: ${{ needs.check.outputs.variant != 'dev' && format('release-dev/ks-download-manager-dev-{0}-windows-x64-setup.exe', needs.check.outputs.version) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -536,23 +514,9 @@ jobs:
           compression-level: 0
           path: shared/release/
           if-no-files-found: error
-      # Not uploaded.
-      - name: Build the DEV installer of the same commit, with the self-test
-        if: needs.check.outputs.variant != 'dev'
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "off"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-        run: |
-          rm -rf src-tauri/target/release/bundle/nsis
-          npm run tauri build -- --bundles nsis --config src-tauri/tauri.dev.conf.json
-          mkdir -p release-dev
-          set -- src-tauri/target/release/bundle/nsis/*-setup.exe
-          [ $# -eq 1 ] && [ -f "$1" ] || { echo "::error::expected one DEV installer, found: $*"; exit 1; }
-          cp "$1" "$KSDM_SELFTEST_SETUP"
       # ks-utility's checks of the file just uploaded (version and identity against the previous
-      # release, install, start, clean exit, uninstall), then the DEV build's self-test; the publish
-      # job then needs no second runner for them.
-      - name: Verify the installer, and the self-test
+      # release, install, start, uninstall); the publish job then needs no second runner for them.
+      - name: Verify the installer
         id: verify
         uses: kslabs-apps/ks-utility/.github/actions/verify-installer@release
         with:
@@ -560,11 +524,6 @@ jobs:
           tag: ${{ needs.check.outputs.tag }}
           version: ${{ needs.check.outputs.version }}
           variant: ${{ needs.check.outputs.variant }}
-          self-test-app: ks-download-manager
-          # A DEV build tests its own installer (empty here); a release, the DEV build of the same commit.
-          self-test-file: ${{ env.KSDM_SELFTEST_SETUP && format('shared/{0}', env.KSDM_SELFTEST_SETUP) || '' }}
-          # A first start on a fresh runner can take a minute.
-          self-test-timeout: "420"
           renamed-from: "KS Download Manager"
 
   # Attests exactly the planned files and publishes them as one release, or nothing. A job
@@ -587,8 +546,6 @@ jobs:
       files: ${{ needs.plan.outputs.files }}
       # What the mac and windows jobs checked themselves; the publish job compares the SHA-256s.
       verified: ${{ needs.mac.outputs.verified }}${{ needs.windows.outputs.verified }}
-      # Nothing is drafted unless the DEV build of this commit passed its self-test on each system.
-      require-self-test: ${{ needs.check.outputs.variant == 'prod' }}
       title: Garuda Downloader ${{ needs.check.outputs.heading }}
       ks-utility: ${{ needs.check.outputs.ks-utility }}
       renamed-from: "KS Download Manager"
