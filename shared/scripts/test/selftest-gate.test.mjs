@@ -33,26 +33,22 @@ test("every self-test list step is a step the app reports", () => {
   for (const id of ids) assert.ok(code.includes(`"${id}"`), `${id} is not in the self-test code`);
 });
 
-test("a release asks for the self-test of the DEV build and proves the released app has none", () => {
+test("a release builds once, runs no self-test on GitHub and proves the released app has none", () => {
   const wf = workflow("release.yml");
   const [mac, windows] = wf.split("\n  mac:\n")[1].split("\n  publish:\n")[0].split("\n  windows:\n");
-  for (const [name, job, file] of [["mac", mac, "KSDM_SELFTEST_DMG"], ["windows", windows, "KSDM_SELFTEST_SETUP"]]) {
+  for (const [name, job] of [["mac", mac], ["windows", windows]]) {
     assert.match(job, /verified: \$\{\{ steps\.verify\.outputs\.verified \}\}/, name);
     assert.match(job, /uses: kslabs-apps\/ks-utility\/\.github\/actions\/verify-installer@release/, name);
-    assert.match(job, /self-test-app: ks-download-manager$/m, name);
-    assert.match(job, new RegExp(`self-test-file: \\$\\{\\{ env\\.${file} && format\\('shared/\\{0\\}', env\\.${file}\\) \\|\\| '' \\}\\}`), name);
-    assert.match(job, /self-test-timeout: "\d+"/, name);
     assert.match(job, /renamed-from: "KS Download Manager"/, name);
     assert.match(job, /check-no-selftest\.mjs dist /, name);
     assert.match(job, /No self-test in the production app\n\s+if: needs\.check\.outputs\.variant != 'dev'/, name);
-    assert.ok(job.indexOf("check-no-selftest") < job.indexOf("Build the DEV"), `${name}: checked before the DEV build`);
-    // Only a release builds the extra DEV app; the DEV config is on the same command.
+    // One build: the DEV config comes only through $KSDM_CONFIG.
     for (const line of job.split("\n").filter((l) => l.includes("tauri build") && l.includes("--bundles"))) {
-      if (!line.includes("$KSDM_CONFIG")) assert.match(line, /tauri\.dev\.conf\.json/, line.trim());
+      assert.ok(line.includes("$KSDM_CONFIG"), line.trim());
     }
   }
+  assert.doesNotMatch(wf, /self-test-(app|file)|require-self-test/);
   assert.match(wf, /verified: \$\{\{ needs\.mac\.outputs\.verified \}\}\$\{\{ needs\.windows\.outputs\.verified \}\}/);
-  assert.match(wf, /require-self-test: \$\{\{ needs\.check\.outputs\.variant == 'prod' \}\}/);
   assert.match(wf, /^      renamed-from: "KS Download Manager"$/m);
   assert.equal((wf.match(/renamed-from: "KS Download Manager"/g) ?? []).length, 3);
 });
