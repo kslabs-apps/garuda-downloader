@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tauri::async_runtime::block_on;
-use tauri::utils::config::BackgroundThrottlingPolicy;
+use tauri::utils::config::{BackgroundThrottlingPolicy, WindowConfig};
 use tauri::{AppHandle, LogicalSize, Manager as _, Theme, WebviewWindow, WindowEvent};
 
 use crate::handoff;
@@ -94,13 +94,22 @@ pub fn start(context: &mut tauri::Context) -> Option<SelfTest> {
             std::process::exit(1);
         }
     };
-    let window = &mut context.config_mut().app.windows[0];
+    stay_behind(&mut context.config_mut().app.windows[0]);
+    Some(SelfTest { config, run: Arc::new(Mutex::new(Some(Run { report, sandbox, current: "start" }))) })
+}
+
+/// A window that stays behind every other one, never takes the focus and stores nothing.
+fn stay_behind(window: &mut WindowConfig) {
     window.focus = false;
     window.focusable = false;
     window.always_on_bottom = true;
     window.incognito = true;
     window.background_throttling = Some(BackgroundThrottlingPolicy::Disabled);
-    Some(SelfTest { config, run: Arc::new(Mutex::new(Some(Run { report, sandbox, current: "start" }))) })
+    if cfg!(windows) {
+        // Windows activates a hidden window when it is shown later, even one that cannot take the
+        // focus (DM-030); one created visible with `focus` off is shown without that.
+        window.visible = true;
+    }
 }
 
 fn sandbox() -> Result<Sandbox, String> {
@@ -142,7 +151,15 @@ impl SelfTest {
             let _ = report.fail(current, reason);
         }
         // Nothing may write into the folder any more when it is removed.
-        block_on(app.state::<Arc<Manager>>().quit());
+        let manager = app.state::<Arc<Manager>>();
+        block_on(manager.quit());
+        // A download stopped just now saves the list once more, a moment after `quit` (DM-030).
+        for _ in 0..50 {
+            if !manager.list().iter().any(|r| r.status == Status::Downloading) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let cleaned = match sandbox.close() {
             Ok(()) => report.step("cleanup"),
             Err(e) => report.fail("cleanup", &e.to_string()),
@@ -198,8 +215,9 @@ impl SelfTest {
         Ok(())
     }
 
-    /// Ends the test as failed, and so the app, the moment it comes to the front or its window gets the
-    /// focus: somebody may be working on this computer.
+    /// Ends the test as failed, and so the app, the moment it comes to the front: somebody may be
+    /// working on this computer. The system is asked which app is in front, at every focus event and
+    /// ten times a second (an app can be in front without a window that has the focus).
     fn watch_front(&self, app: &AppHandle, window: &WebviewWindow) {
         let (test, handle) = (self.clone(), app.clone());
         let fail = move || {
@@ -208,19 +226,20 @@ impl SelfTest {
         };
         let focused = fail.clone();
         window.on_window_event(move |e| {
-            if matches!(e, WindowEvent::Focused(true)) {
+            // On Windows the event alone proves nothing: a window can be the active one of its own
+            // program, and the web view in it have the focus, while another program is in front and
+            // gets the keys (DM-030).
+            if matches!(e, WindowEvent::Focused(true)) && (!cfg!(windows) || in_front()) {
                 // Beside the event loop, which the end of the test needs.
                 std::thread::spawn(focused.clone());
             }
         });
-        if cfg!(target_os = "macos") {
-            std::thread::spawn(move || {
-                while !front_on_mac() {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                fail();
-            });
-        }
+        std::thread::spawn(move || {
+            while !in_front() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            fail();
+        });
     }
 
     fn with_run(&self, f: impl FnOnce(&mut Run)) -> bool {
@@ -228,14 +247,30 @@ impl SelfTest {
     }
 }
 
-/// macOS says this app is the one in front. Asked of the system, because an app can be in front
-/// without a window that has the focus, which the window's own events do not show.
-fn front_on_mac() -> bool {
+/// The system says this app is the one in front: the one that gets the keys.
+fn in_front() -> bool {
+    front_process() == Some(std::process::id())
+}
+
+/// The process of the app in front, as macOS says.
+#[cfg(not(windows))]
+fn front_process() -> Option<u32> {
     let ask = |args: &[&str]| crate::command::std("/usr/bin/lsappinfo").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default();
-    pid_in(&ask(&["info", "-only", "pid", &ask(&["front"])])) == Some(std::process::id())
+    pid_in(&ask(&["info", "-only", "pid", &ask(&["front"])]))
+}
+
+/// The process of the window in front, as Windows says; none while no window is.
+#[cfg(windows)]
+fn front_process() -> Option<u32> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0;
+    // SAFETY: plain Win32 calls; `pid` outlives the second one, which takes any window handle (0 for none or one just closed).
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    (pid != 0).then_some(pid)
 }
 
 /// The process number in lsappinfo's answer: `pid = 123 …`, or `"pid"=123`.
+#[cfg(any(test, not(windows)))]
 fn pid_in(info: &str) -> Option<u32> {
     let after = info.split("pid").nth(1)?.trim_start_matches(['"', ' ', '=']);
     after.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
@@ -343,6 +378,12 @@ fn english(key: &str) -> Result<String, String> {
     all[key].as_str().map(str::to_owned).ok_or_else(|| format!("no text {key}"))
 }
 
+/// The same folder on disk, however it is written: the app keeps a path as the system resolves it,
+/// on Windows `\\?\C:\…` (DM-030).
+fn same_folder(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 /// The bytes the given ranges cover together.
 fn covered(mut ranges: Vec<(u64, u64)>) -> u64 {
     ranges.sort_unstable();
@@ -392,7 +433,7 @@ impl Driver {
     /// Finished, whole (SHA-256) and in the save folder, with no work files left beside it.
     fn arrives(&self, id: u64, server: &TestServer) -> Check {
         let r = self.reaches(id, Status::Finished, "status.finished")?;
-        ensure(r.path.parent() == Some(self.downloads.as_path()), || format!("saved in {}", r.path.display()))?;
+        ensure(r.path.parent().is_some_and(|saved| same_folder(saved, &self.downloads)), || format!("saved in {}", r.path.display()))?;
         let got = sha256_file(&r.path).map_err(|e| format!("{}: {e}", r.path.display()))?;
         ensure(got == sha256_hex(&server.data()), || format!("{}: wrong SHA-256", r.name))?;
         self.no_leftovers(&r.name)
@@ -530,12 +571,22 @@ impl Driver {
     fn window_size(&self) -> Check {
         let resize = |w: f64, h: f64| self.page.0.set_size(LogicalSize::new(w, h)).map_err(|e| e.to_string());
         let screen = self.page.0.primary_monitor().map_err(|e| e.to_string())?.ok_or("no screen")?;
+        let scale = self.page.0.scale_factor().map_err(|e| e.to_string())?;
+        // The page's size as the window counts it: Windows' "Text size" setting zooms the page, so its
+        // own pixels are then larger than the window's (DM-030).
+        let drawn = |what: &str, fits: &dyn Fn(f64, f64) -> bool| {
+            until(what, || {
+                let (w, h): (f64, f64) = self.page.js("[innerWidth * devicePixelRatio, innerHeight * devicePixelRatio]")?;
+                let (w, h) = (w / scale, h / scale);
+                if fits(w, h) { Ok(true) } else { Err(format!("{w:.0} x {h:.0}")) }
+            })
+        };
         let screen = screen.size().to_logical::<f64>(screen.scale_factor());
         let (wide, high) = ((screen.width - 40.0).min(1600.0), (screen.height - 140.0).min(1000.0));
         for (w, h) in [(crate::MIN_WIDTH, crate::MIN_HEIGHT), (wide, high)] {
             resize(w, h)?;
-            self.page.until(&format!("Math.abs(innerWidth - {w}) < 2 && Math.abs(innerHeight - {h}) < 40"))?;
             let at = format!("{w} x {h}");
+            drawn(&format!("the window is {at}"), &|now_w, now_h| (now_w - w).abs() < 2.0 && (now_h - h).abs() < 40.0)?;
             self.page.none(&at, "T.misfits()")?;
             self.page.open_settings()?;
             self.page.none(&format!("Settings at {at}"), "T.misfits()")?;
@@ -546,9 +597,11 @@ impl Driver {
             self.page.close_dialog()?;
         }
         resize(400.0, 300.0)?;
-        self.page.until(&format!("innerWidth >= {} && innerHeight >= {}", crate::MIN_WIDTH - 1.0, crate::MIN_HEIGHT - 40.0))?;
-        resize(1180.0, 720.0)?;
-        self.page.until("Math.abs(innerWidth - 1180) < 2")
+        drawn("the window grows back to the minimum", &|w, h| w >= crate::MIN_WIDTH - 1.0 && h >= crate::MIN_HEIGHT - 40.0)?;
+        // Back to the usual size; Windows makes no window wider than a small screen.
+        let usual = screen.width.min(1180.0 + 40.0) - 40.0;
+        resize(usual, 720.0)?;
+        drawn("the window is back to its usual size", &|w, _| (w - usual).abs() < 2.0)
     }
 
     /// A file over several connections, checked by SHA-256.
@@ -725,9 +778,37 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_names_an_app_in_front() {
-        let front = crate::command::std("/usr/bin/lsappinfo").arg("front").output().unwrap();
-        let info = crate::command::std("/usr/bin/lsappinfo").args(["info", "-only", "pid", String::from_utf8_lossy(&front.stdout).trim()]).output().unwrap();
-        assert!(pid_in(&String::from_utf8_lossy(&info.stdout)).is_some(), "{info:?}");
+        assert!(front_process().is_some());
+    }
+
+    // issue: DM-030
+    #[test]
+    fn the_window_is_never_activated_or_focused() {
+        let config: tauri::utils::config::Config = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        let mut window = config.app.windows[0].clone();
+        assert!(!window.visible && window.focus, "the released app's own window starts hidden and is then shown in front");
+        stay_behind(&mut window);
+        assert!(!window.focus && !window.focusable && window.always_on_bottom);
+        // Shown later, Windows would activate it.
+        assert_eq!(window.visible, cfg!(windows));
+    }
+
+    // issue: DM-030
+    /// The test program has no window, so Windows must name another process, or none, and never this one.
+    #[cfg(windows)]
+    #[test]
+    fn windows_never_names_a_program_without_a_window_as_in_front() {
+        assert!(!in_front());
+    }
+
+    // issue: DM-030
+    #[test]
+    fn a_folder_is_the_same_however_its_path_is_written() {
+        let temp = std::env::temp_dir();
+        let resolved = temp.canonicalize().unwrap();
+        assert!(same_folder(&resolved, &temp));
+        assert!(!same_folder(resolved.parent().unwrap(), &temp));
+        assert!(!same_folder(&temp.join("no such folder"), &temp.join("no such folder")));
     }
 
     #[test]

@@ -40,17 +40,17 @@ All are in `selftest-required.json`: a run that skips one fails.
 | `extension-link` | The program and caller in the browser manifest, started as the browser does: ping, an unknown message, a download; another extension is refused |
 | `cleanup` | The temporary folder is gone |
 
-The test ends at once, as failed, if the app comes to the front at any moment: its window reports the focus, and on macOS the system is asked ten times a second which app is in front (`lsappinfo`), because an app can be in front without a window that has the focus.
+The test ends at once, as failed, if the app comes to the front at any moment. The system is asked ten times a second which app is in front (macOS: `lsappinfo`; Windows: the process of `GetForegroundWindow`), because an app can be in front without a window that has the focus. A focus event of the window fails the test on macOS too; on Windows it only makes the test ask the system at once, because there a window can be the active one of its own program while another program is in front and gets the keys ([DM-030](issues.md)).
 
 ## In a release
 
-`release.yml` (the `mac` and `windows` jobs) builds the production app, proves with `scripts/check-no-selftest.mjs` that neither the built interface nor the program holds any self-test text, then builds the DEV app of the same commit (`tauri.dev.conf.json`, in `release-dev/`, never uploaded). `verify-installer` installs the released file (start, clean exit, uninstall) and runs the DEV build's self-test; `publish` has `require-self-test` and drafts nothing unless both systems passed. A DEV rehearsal tests its own installer. The Windows run has not happened yet (the code compiles and lints for Windows; it is first run by the first DEV rehearsal).
+`release.yml` (the `mac` and `windows` jobs) builds the production app, proves with `scripts/check-no-selftest.mjs` that neither the built interface nor the program holds any self-test text, then builds the DEV app of the same commit (`tauri.dev.conf.json`, in `release-dev/`, never uploaded). `verify-installer` installs the released file (start, clean exit, uninstall) and runs the DEV build's self-test; `publish` has `require-self-test` and drafts nothing unless both systems passed. A DEV rehearsal tests its own installer. The first Windows run in a rehearsal (2026-12-17) failed at its first step ([DM-030](issues.md)); with the fix the whole self-test passes on a Windows 11 PC with a program cross-built for Windows (GNU), and the next rehearsal proves it for the installer.
 
 ## Rules
 
 - **Not in production.** The Cargo feature `ks-selftest` is turned on only by `tauri.dev.conf.json`, together with `dev`; without `dev` the app does not compile (`lib.rs`). A production binary holds no `KS_SELFTEST` text.
 - **Nothing of the user is touched.** The data folder, the save folder and the extension's socket (Windows: a pipe of its own) are in one temporary folder, removed at the end. The browsers' registration, the clipboard, notifications and the update check are left alone, and the web view stores nothing of a page. (macOS itself notes the DEV app in `~/Library/Preferences` and `~/Library/WebKit`, as for any app it starts.) Every download comes from a server the test starts on 127.0.0.1 (the engine tests' own, `engine/tests/common/`).
-- **No focus.** The window is below all others and cannot take the focus; on macOS the app runs with the activation policy "prohibited", which the system never activates. An accessory app is not enough: the window library (tao) asks for activation at every start, and macOS sometimes agrees.
+- **No focus.** The window is below all others and cannot take the focus; on macOS the app runs with the activation policy "prohibited", which the system never activates. On Windows the window is created visible: shown later, as the app does for a person, it would be activated (DM-030). On macOS an accessory app is not enough: the window library (tao) asks for activation at every start, and macOS sometimes agrees.
 
 ## Not covered
 
