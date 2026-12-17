@@ -38,7 +38,7 @@ ks-selftest = ["ks-utility/ks-selftest"]
 tauri = { version = "2", features = [] }
 engine = { path = "engine" }
 # First-party shared utilities (KS-Suite), pinned to one commit; see CLAUDE.md.
-ks-utility = { git = "https://github.com/kslabs-apps/ks-utility", tag = "v0.32.1", features = ["signed-update"] }
+ks-utility = { git = "https://github.com/kslabs-apps/ks-utility", tag = "v0.32.2", features = ["signed-update"] }
 # Already in Cargo.lock through tauri and the engine: no new packages.
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -60,7 +60,7 @@ ksdm-mac = { path = "../../desktop/mac" }
 # Cargo.lock through tokio and Tauri: no new package. Approved by the owner (docs/release-plan.md, 8).
 [target.'cfg(windows)'.dependencies]
 ksdm-windows = { path = "../../desktop/windows" }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["time", "rt", "macros", "fs"] }

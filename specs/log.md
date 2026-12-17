@@ -1,3 +1,7 @@
+# 2026-12-17
+
+* **Update**: [Issues](issues.md) DM-030 and [Built-in self-test](self-test.md): on Windows the self-test's window is created visible so that it is never activated, and the system is asked which app is in front; the window size and save folder checks work with a larger Windows text size and `\\?\` paths.
+
 # 2026-12-16
 
 * **Update**: ks-utility pinned to `v0.32.0`; `release.yml` builds the DEV app of the same commit and gates the release on its self-test (`self-test-*`, `require-self-test`), proves the production app holds none (`scripts/check-no-selftest.mjs`) and passes `renamed-from: "KS Download Manager"` to `verify-installer` and `publish`; the Windows CI clippy covers the whole workspace with and without `ks-selftest`. The product name stays Latin in Hindi ([hindi-review](../docs/hindi-review.md)).

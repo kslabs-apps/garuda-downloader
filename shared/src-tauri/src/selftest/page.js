@@ -1,6 +1,8 @@
 // What the self-test (mod.rs) reads and presses in the app's own page. Put into the page by the
 // DEV build only, with `eval`; every function answers at once, Rust does the waiting.
 window.__ksSelftest ??= (() => {
+  // Asked too early (Rust asks again), or the test failed before anything was drawn.
+  if (!document.body) throw new Error("the page has not loaded yet");
   // The web view stops animations while its window is covered, and a dialog leaves only when its
   // closing animation has ended: without this it would stay for as long as the test is behind.
   const still = document.createElement("style");
