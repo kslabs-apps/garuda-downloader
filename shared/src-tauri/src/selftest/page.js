@@ -8,6 +8,17 @@ window.__ksSelftest ??= (() => {
   const still = document.createElement("style");
   still.textContent = "*, *::before, *::after { animation: none !important; transition: none !important; }";
   document.head.append(still);
+  // What the window did, for a drop-down that closed by itself: Radix closes an open Select when
+  // the window loses the focus or changes size (DM-031). Read and emptied by `events()`.
+  const log = [];
+  const note = (what) => log.push(`${Math.round(performance.now())} ms ${what}`);
+  for (const type of ["blur", "focus", "resize"]) window.addEventListener(type, () => note(type === "resize" ? `resize ${innerWidth}x${innerHeight}` : type));
+  document.addEventListener?.("visibilitychange", () => note(`visibility ${document.visibilityState}`));
+  if (typeof MutationObserver === "function") {
+    new MutationObserver((changes) => {
+      for (const c of changes) if (c.target.getAttribute("role") === "combobox") note(`${c.target.id || "list"} ${c.target.getAttribute("data-state")}`);
+    }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["data-state"] });
+  }
   const one = (selector) => {
     const e = document.querySelector(selector);
     if (!e) throw new Error(`nothing on the page matches ${selector}`);
@@ -59,6 +70,10 @@ window.__ksSelftest ??= (() => {
       option.click();
       return true;
     },
+    /** Whether the drop-down `selector` says it is open. */
+    expanded: (selector) => one(selector).getAttribute("aria-expanded") === "true",
+    /** What the window did since the last call (blur, focus, resize, a drop-down opening or closing). */
+    events: () => log.splice(0),
     /** Types into a field the way React notices. */
     type: (selector, value) => {
       const e = one(selector);

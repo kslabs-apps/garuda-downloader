@@ -2,7 +2,7 @@
 
 All notable changes to Garuda Downloader (formerly KS Download Manager). The layout follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/) and come from git tags.
 
-## [0.7.0] - 2026-12-17
+## [0.7.0] - 2026-12-18
 
 ### Added
 

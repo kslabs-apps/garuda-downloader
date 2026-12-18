@@ -7,6 +7,11 @@ tags: [plan, progress]
 
 # Progress
 
+## 0.7.0 release prep (2026-12-18)
+
+- DM-031 (the Theme list once not open after the self-test's click on Windows): the self-test's own timing, not a product fault; see [issues](issues.md). The self-test now clicks again and notes the window's events. Changelog section `[0.7.0] - 2026-12-18`.
+- Next step: tag `v0.7.0` once the DEV build of this change has passed its self-test on the real Mac and Windows 11 PC.
+
 ## Next step (2026-12-16, on `dev`)
 
 1. **Built-in self-test** ([self-test](self-test.md)): done (`watch_front` verified on a Mac with zero focus steal, `KS_SELFTEST ks-download-manager PASS` in 30.4 s; Rust tests & Clippy green across all three feature sets; `x86_64-pc-windows-gnu` check green; production binary holds no `KS_SELFTEST` text).

@@ -46,6 +46,8 @@ The test ends at once, as failed, if the app comes to the front at any moment. T
 
 `release.yml` (the `mac` and `windows` jobs) builds the production app, proves with `scripts/check-no-selftest.mjs` that neither the built interface nor the program holds any self-test text, then builds the DEV app of the same commit (`tauri.dev.conf.json`, in `release-dev/`, never uploaded). `verify-installer` installs the released file (start, clean exit, uninstall) and runs the DEV build's self-test; `publish` has `require-self-test` and drafts nothing unless both systems passed. A DEV rehearsal tests its own installer. The first Windows run in a rehearsal (2026-12-17) failed at its first step ([DM-030](issues.md)); with the fix the whole self-test passes on a Windows 11 PC with a program cross-built for Windows (GNU), and the next rehearsal proves it for the installer.
 
+A drop-down that closes again by itself after the test's click is clicked again, up to three times, and the test writes `self-test note:` lines to its error output with what the window did (blur, focus, size, the list opening and closing). On Windows a change of language replaces the menu bar and so resizes the page twice, and Radix closes an open list on every resize ([DM-031](issues.md)).
+
 ## Rules
 
 - **Not in production.** The Cargo feature `ks-selftest` is turned on only by `tauri.dev.conf.json`, together with `dev`; without `dev` the app does not compile (`lib.rs`). A production binary holds no `KS_SELFTEST` text.
