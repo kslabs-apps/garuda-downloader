@@ -42,6 +42,10 @@ const APP: &str = "ks-download-manager";
 const DATA_ENV: &str = "KSDM_SELFTEST_DATA";
 /// How long one thing on the page or in the list may take.
 const WAIT: Duration = Duration::from_secs(20);
+/// How long a drop-down may take to open after a click before it is clicked again (DM-031).
+const OPEN_WAIT: Duration = Duration::from_secs(3);
+/// How often a drop-down is clicked before the test fails.
+const CLICKS: u32 = 3;
 const PAGE: &str = include_str!("page.js");
 const EN: &str = include_str!("../../../src/locales/en.json");
 /// What version 0.7.0 saves, for the upgrade check.
@@ -334,11 +338,40 @@ impl Page {
         self.until("!T.has('[role=dialog]')")
     }
 
-    /// Picks `choice` in one of Settings' drop-downs.
+    /// Picks `choice` in one of Settings' drop-downs. Radix closes an open list when the window
+    /// loses the focus or changes size, and on Windows a change of language resizes the page twice
+    /// (the menu bar is replaced) a little after the save. A list closed again by such an event is
+    /// opened once more, and what the window did is written to the output (DM-031). A list that
+    /// never opens still fails.
     fn choose(&self, id: &str, choice: &str) -> Check {
-        self.press(id)?;
-        self.until("T.has('[role=option]')")?;
-        self.js::<bool>(&format!("T.pick({})", json!(choice)))?;
+        let before: Vec<String> = self.js("T.events()")?;
+        let window: Vec<_> = before.iter().filter(|e| !e.ends_with(" open") && !e.ends_with(" closed")).collect();
+        if !window.is_empty() {
+            eprintln!("self-test note: before the list {id}, the window: {window:?}");
+        }
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            self.press(id)?;
+            let opened = until_within(&format!("the list {id} is open"), OPEN_WAIT, || self.js::<bool>("T.has('[role=option]')"));
+            // The list can also close between being drawn and the pick.
+            let picked = opened.and_then(|()| self.js::<bool>(&format!("T.pick({})", json!(choice))).map(drop));
+            let events: Vec<String> = self.js("T.events()")?;
+            match picked {
+                Ok(()) if tries == 1 => break,
+                Ok(()) => {
+                    eprintln!("self-test note: {choice} picked in the list {id} at click {tries}; the window: {events:?}");
+                    break;
+                }
+                Err(e) => {
+                    let open = self.js::<bool>(&format!("T.expanded({})", json!(id)))?;
+                    eprintln!("self-test note: click {tries} on the list {id} did not pick {choice} ({e}; says open: {open}); the window: {events:?}");
+                    if tries == CLICKS {
+                        return Err(e);
+                    }
+                }
+            }
+        }
         self.until("!T.has('[role=option]')")
     }
 
@@ -354,8 +387,13 @@ impl Page {
 }
 
 /// Asks every 50 ms until the answer is yes. An error only counts when the time is up.
-fn until(what: &str, mut ask: impl FnMut() -> Result<bool, String>) -> Check {
-    let end = Instant::now() + WAIT;
+fn until(what: &str, ask: impl FnMut() -> Result<bool, String>) -> Check {
+    until_within(what, WAIT, ask)
+}
+
+/// [`until`] with a time of its own.
+fn until_within(what: &str, wait: Duration, mut ask: impl FnMut() -> Result<bool, String>) -> Check {
+    let end = Instant::now() + wait;
     loop {
         let answer = ask();
         if answer == Ok(true) {

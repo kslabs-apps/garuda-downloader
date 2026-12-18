@@ -1,3 +1,7 @@
+# 2026-12-18
+
+* **Update**: [Issues](issues.md) DM-031 and [Built-in self-test](self-test.md): a drop-down that closes by itself after the test's click is clicked again, and the test notes what the window did; the cause on Windows is the menu bar being replaced when the language changes.
+
 # 2026-12-17
 
 * **Update**: [Issues](issues.md) DM-030 and [Built-in self-test](self-test.md): on Windows the self-test's window is created visible so that it is never activated, and the system is asked which app is in front; the window size and save folder checks work with a larger Windows text size and `\\?\` paths.
