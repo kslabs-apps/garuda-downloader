@@ -9,9 +9,9 @@ import { skip, sleep, startChrome } from "../support/chrome.mjs";
 
 // The stand-in keeps the settings it is given, like Rust's settings.json.
 const STAND_IN = `
-  const settings = { maxActive: 3, totalConnections: 64, perDownload: 8, speedLimit: null, folders: {}, preferMp4: false, language: location.search === "?hi" ? "hi" : "system", theme: "system", noticeSeen: true, clipboardPrefill: false, updateCheck: false, keepAwake: false, notify: false };
+  const settings = { maxActive: 3, totalConnections: 64, perDownload: 8, speedLimit: null, folders: {}, preferMp4: false, language: location.search === "?hi" ? "hi" : "system", theme: "system", noticeSeen: true, clipboardPrefill: false, keepAwake: false, notify: false };
   window.__calls = [];
-  const answers = { list_downloads: [], list_queues: [], default_folder: "/Users/x/Downloads", category_folder: null, app_version: "0.5.0", update_status: null, active_downloads: { running: 0, notResumable: 0 }, leftover_files: [] };
+  const answers = { list_downloads: [], list_queues: [], default_folder: "/Users/x/Downloads", category_folder: null, update_state: { version: "0.5.0", automatic: false, status: "idle", update: null, progress: null, message: null, rolledBack: null }, update_opened: false, active_downloads: { running: 0, notResumable: 0 }, leftover_files: [] };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = { transformCallback: () => 1, unregisterCallback() {}, metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
     invoke: async (cmd, args) => { window.__calls.push([cmd, args]); if (cmd === "get_settings") return { ...settings }; if (cmd === "set_settings") { Object.assign(settings, args.settings); return { ...settings }; } if (cmd === "take_add_request") return null; return answers[cmd] ?? null; } };`;
@@ -24,7 +24,7 @@ after(async () => {
   await b?.stop();
 });
 
-const IDS = ["set-language", "set-theme", "set-speed", "set-clipboard", "set-keep-awake", "set-notify", "set-prefer-mp4", "set-update-check"];
+const IDS = ["set-language", "set-theme", "set-speed", "set-clipboard", "set-keep-awake", "set-notify", "set-prefer-mp4"];
 
 const shown = (id) => b.js(`document.getElementById(${JSON.stringify(id)})?.textContent.trim()`);
 const focusedId = () => b.js(`document.activeElement?.id ?? document.activeElement?.tagName`);
@@ -55,11 +55,11 @@ test("every setting with a choice of values is a drop-down that shows its curren
     await b.js(`[...document.querySelectorAll("[role=dialog] [role=combobox]")].map((c) => c.id)`),
     IDS,
   );
-  // No row of pills, radio buttons, check boxes or browser selects is left among the choices (Radix keeps a hidden, aria-hidden select per drop-down for form posts).
-  assert.deepEqual(await b.js(`({ radio: document.querySelectorAll("input[type=radio]").length, check: document.querySelectorAll("input[type=checkbox]").length, native: document.querySelectorAll("select:not([aria-hidden=true])").length })`), { radio: 0, check: 0, native: 0 });
+  // The suite's shared Updates section has a switch (D67). No row of pills, radio buttons, check boxes or browser selects is left among the choices (Radix keeps a hidden, aria-hidden select per drop-down for form posts).
+  assert.deepEqual(await b.js(`({ radio: document.querySelectorAll("input[type=radio]").length, check: document.querySelectorAll("input[type=checkbox]:not([role=switch])").length, native: document.querySelectorAll("select:not([aria-hidden=true])").length })`), { radio: 0, check: 0, native: 0 });
   assert.deepEqual(
     Object.fromEntries(await Promise.all(IDS.map(async (id) => [id, await shown(id)]))),
-    { "set-language": "System language (English)", "set-theme": "System default (Light)", "set-speed": "No limit", "set-clipboard": "Off", "set-keep-awake": "Off", "set-notify": "Off", "set-prefer-mp4": "Off", "set-update-check": "Off" },
+    { "set-language": "System language (English)", "set-theme": "System default (Light)", "set-speed": "No limit", "set-clipboard": "Off", "set-keep-awake": "Off", "set-notify": "Off", "set-prefer-mp4": "Off" },
   );
   // "System default" shows what the system says now, and follows it live.
   await scheme("dark");
@@ -150,7 +150,7 @@ test("Esc closes the list without a change, keeps Settings open and returns the 
 test("Hindi: the choices show in Hindi and no key name leaks", { skip }, async () => {
   await openSettings("?hi");
   const texts = await Promise.all(IDS.map(shown));
-  assert.deepEqual(texts.slice(3), ["बंद", "बंद", "बंद", "बंद", "बंद"]);
+  assert.deepEqual(texts.slice(3), ["बंद", "बंद", "बंद", "बंद"]);
   for (const t of texts) assert.ok(!/^[a-z]+\.[a-zA-Z.]+$/.test(t) && /[ऀ-ॿ]/.test(t), t);
 });
 

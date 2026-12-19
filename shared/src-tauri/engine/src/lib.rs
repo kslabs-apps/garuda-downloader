@@ -27,5 +27,5 @@ pub use download::{
 pub use error::EngineError;
 pub use limits::{Adaptive, ConnectionBudget, HostLimits, MIN_PER_CONNECTION, SpeedLimit};
 pub use http::{RequestHeaders, set_trace};
-pub use probe::{ProbeInfo, SmallClient, Validator, fetch_text, probe, probe_with};
+pub use probe::{Fetched, ProbeInfo, SmallClient, Validator, fetch_text, fetch_text_if_changed, probe, probe_with};
 pub use retry::RetryPolicy;

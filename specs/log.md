@@ -1,3 +1,7 @@
+# 2026-12-19
+
+* **Update**: [UI](ui.md), App updates: the suite's shared updater (D67, ks-utility `v0.33.0`) replaces the app's own. Automatic checks are off until switched on, the update list on the KS Labs site is asked instead of GitHub, a pop-up shows what is new, and a Mac update that does not start is rolled back.
+
 # 2026-12-18
 
 * **Update**: [Issues](issues.md) DM-031 and [Built-in self-test](self-test.md): a drop-down that closes by itself after the test's click is clicked again, and the test notes what the window did; the cause on Windows is the menu bar being replaced when the language changes.

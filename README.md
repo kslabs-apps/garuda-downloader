@@ -24,7 +24,7 @@ Every version is on the [Releases page](https://github.com/kslabs-apps/garuda-do
 
 **Windows:** run `…-windows-x64-setup.exe`. SmartScreen says "Windows protected your PC" because the installer is not code-signed: choose **More info → Run anyway**. It installs for your user only, without administrator rights.
 
-The app checks for a new version once a day (you can turn this off in Settings).
+Updates: press **Check for updates** in Settings. The app can also check by itself when you open it, at most once every 3 days; this is off until you turn it on.
 
 ## First-time setup: the browser extension
 
@@ -55,7 +55,7 @@ Open **Settings**. Every setting with a choice is a drop-down that shows its cur
 - **Add download:** fill in a link from the clipboard.
 - **This computer:** keep the computer awake while downloading; notify when a download finishes or fails.
 - **Video:** prefer MP4, and update the video component.
-- **App updates:** check automatically, or press **Check for updates**.
+- **Updates:** press **Check for updates**, or let the app check by itself (off at first). You see what is new and choose **Install** or **Not now**.
 - **Leftover download files:** lists unfinished files the app made that are no longer in the list, and removes them only when you ask.
 
 ## Privacy

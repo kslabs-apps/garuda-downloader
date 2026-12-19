@@ -22,10 +22,10 @@ import { api, message, type LeftoverItem, type Settings } from "@/features/downl
 import { displayPath } from "@/features/downloads/displayPath";
 import { formatBytes } from "@/features/downloads/format";
 import type { Category } from "@/features/downloads/types";
-import { isDevVersion, resolveLanguage, THEME_MODES, type ThemeMode } from "ks-utility";
+import { resolveLanguage, THEME_MODES, type ThemeMode } from "ks-utility";
 import { languageChanged } from "@/features/settings/languageChange";
 import { themeStore, useThemeMode } from "@/lib/theme";
-import { checkNow, installNow, noteText, useUpdates } from "@/features/update/appUpdate";
+import { UpdatesPanel } from "@/features/update/UpdatesPanel";
 
 const categories: { key: Category; label: TextKey }[] = [
   { key: "video", label: "category.video" },
@@ -67,9 +67,9 @@ interface Props {
   onOpenChange: (open: boolean) => void;
 }
 
-function Section({ title, children, id }: { title: string; children: ReactNode; id?: string }) {
+function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section id={id} className="grid gap-3 scroll-mt-2">
+    <section className="grid gap-3">
       <h3 className="text-sm font-semibold">{title}</h3>
       {children}
     </section>
@@ -114,7 +114,6 @@ export function SettingsDialog({ open, onOpenChange }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [update, setUpdate] = useState<{ busy: boolean; note: string | null }>({ busy: false, note: null });
-  const appUpdate = useUpdates();
   const [leftovers, setLeftovers] = useState<LeftoverItem[] | null>(null);
   const [leftoverNote, setLeftoverNote] = useState<string | null>(null);
   // Paths ticked for removal; every item found starts ticked.
@@ -202,7 +201,16 @@ export function SettingsDialog({ open, onOpenChange }: Props) {
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+        <DialogContent
+          className="max-h-[90vh] overflow-y-auto sm:max-w-xl"
+          onEscapeKeyDown={(e) => {
+            // Escape with the update pop-up open is its Not now, and Settings stays open.
+            const popUp = document.querySelector("dialog[open]");
+            if (!popUp) return;
+            e.preventDefault();
+            popUp.dispatchEvent(new Event("cancel", { cancelable: true }));
+          }}
+        >
           <DialogHeader>
             <DialogTitle>{t("common.settings")}</DialogTitle>
             <DialogDescription>{t("settingsDescription")}</DialogDescription>
@@ -364,40 +372,7 @@ export function SettingsDialog({ open, onOpenChange }: Props) {
 
               <Separator />
 
-              <Section id="app-updates" title={t("common.appUpdate.section")}>
-                <p className="text-xs text-muted-foreground">
-                  {appUpdate.current === null ? null : isDevVersion(appUpdate.current) ? t("common.appUpdate.dev") : t("common.appUpdate.current", { version: appUpdate.current })}
-                </p>
-                <ChoiceRow
-                  id="set-update-check"
-                  label={t("common.appUpdate.auto")}
-                  hint={t("common.appUpdate.autoHint")}
-                  value={toOnOff(s.updateCheck)}
-                  onChange={(v) => setS({ ...s, updateCheck: fromOnOff(v) })}
-                  choices={onOff}
-                />
-                <div className="flex flex-wrap items-center gap-3">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={appUpdate.phase === "checking" || appUpdate.phase === "downloading"}
-                    onClick={() => void checkNow()}
-                  >
-                    {appUpdate.phase === "checking" && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
-                    {t("common.appUpdate.checkButton")}
-                  </Button>
-                  {appUpdate.available && appUpdate.phase !== "opened" && (
-                    <Button type="button" size="sm" disabled={appUpdate.phase === "downloading" || appUpdate.phase === "checking"} onClick={() => void installNow()}>
-                      {appUpdate.phase === "downloading" && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
-                      {t("common.appUpdate.installButton", { size: formatBytes(appUpdate.available.size ?? null) })}
-                    </Button>
-                  )}
-                  <span aria-live="polite" className="text-xs text-muted-foreground">
-                    {noteText(appUpdate.note)}
-                  </span>
-                </div>
-              </Section>
+              <UpdatesPanel />
 
               <Separator />
 

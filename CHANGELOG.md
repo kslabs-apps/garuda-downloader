@@ -2,6 +2,15 @@
 
 All notable changes to Garuda Downloader (formerly KS Download Manager). The layout follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/) and come from git tags.
 
+## [Unreleased]
+
+### Changed
+
+- **Updates you control:** automatic checks are now off until you turn them on in Settings, and run at most once every 3 days. When there is a new version, a window shows what is new and you choose **Install** or **Not now**.
+- **Safer updates:** every update must carry the KS Labs signature, on Windows too, before it is downloaded and installed. A Mac update that cannot start is undone, and the previous version comes back.
+- An update waits while a download runs that could not be continued afterwards.
+- Moved `ks-utility` to `v0.33.0`.
+
 ## [0.7.0] - 2026-12-18
 
 ### Added

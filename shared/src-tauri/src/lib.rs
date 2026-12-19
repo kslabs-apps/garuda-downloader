@@ -310,12 +310,6 @@ async fn update_video_component(m: Downloads<'_>) -> Result<component::Update, m
 
 type Updates<'a> = State<'a, Arc<appupdate::Updater>>;
 
-/// The running version, as the release build stamped it ("0.0.0" when built from source).
-#[tauri::command]
-fn app_version(u: Updates<'_>) -> String {
-    displayed_version(u.current(), option_env!("KSDM_BUILD_VERSION"))
-}
-
 /// What Settings shows: a DEV build's full version (`0.6.2-dev+abc1234`), else the running version.
 fn displayed_version(current: &str, build: Option<&str>) -> String {
     build.filter(|b| !b.is_empty()).unwrap_or(current).to_owned()
@@ -332,26 +326,64 @@ mod version_tests {
     }
 }
 
-/// The update found by the last check (start-up or a click), if any.
+/// The Updates section and the pop-up (src/appupdate.rs): what they show, also sent as
+/// `update:state` at each change.
 #[tauri::command]
-fn update_status(u: Updates<'_>) -> Option<appupdate::Available> {
-    u.found()
+fn update_state(u: Updates<'_>) -> appupdate::View {
+    u.view()
 }
 
-/// "Check for updates": asks GitHub now.
+/// The window is drawn: a version just installed has started well, and the automatic check runs
+/// when it is switched on and due. True when the update pop-up should open now.
 #[tauri::command]
-async fn check_for_update(app: AppHandle, u: Updates<'_>) -> Result<appupdate::Check, msg::Msg> {
-    let r = u.check().await?;
-    if let appupdate::Check::Available { update } = &r {
-        let _ = app.emit("update:available", update);
+async fn update_opened(u: Updates<'_>, m: Downloads<'_>) -> Result<bool, ()> {
+    ks_utility::app_update::confirm::confirm_startup();
+    Ok(u.opened(|| m.active().running > 0).await)
+}
+
+/// Something else is on the screen: the pop-up comes at the next start instead.
+#[tauri::command]
+fn update_later(u: Updates<'_>) {
+    u.show_at_next_start();
+}
+
+#[tauri::command]
+fn set_update_automatic(u: Updates<'_>, on: bool) -> appupdate::View {
+    u.set_automatic(on)
+}
+
+/// "Check for updates".
+#[tauri::command]
+async fn check_for_update(u: Updates<'_>) -> Result<appupdate::View, ()> {
+    Ok(u.check_now().await)
+}
+
+/// "Install": downloads the update, checks it and hands it over; the app then saves and quits,
+/// as with Quit, so it can be replaced.
+#[tauri::command]
+async fn install_update(app: AppHandle, u: Updates<'_>, m: Downloads<'_>) -> Result<appupdate::View, ()> {
+    if let Some(after) = u.install(|| m.active().not_resumable > 0).await {
+        tokio::time::sleep(after).await;
+        m.quit().await;
+        app.exit(0);
     }
-    Ok(r)
+    Ok(u.view())
 }
 
-/// Downloads the installer found, checks it and opens it.
+/// "Not now".
 #[tauri::command]
-async fn install_update(u: Updates<'_>) -> Result<appupdate::Opened, msg::Msg> {
-    u.install().await
+fn update_not_now(u: Updates<'_>) -> appupdate::View {
+    u.not_now()
+}
+
+#[tauri::command]
+fn open_update_notes(u: Updates<'_>) -> Result<(), msg::Msg> {
+    u.notes_url().map_or(Ok(()), |url| open::open_url(&url).map_err(|e| msg!("error.openFile", detail = e)))
+}
+
+#[tauri::command]
+fn dismiss_rolled_back(u: Updates<'_>) -> appupdate::View {
+    u.dismiss_rolled_back()
 }
 
 /// Where the bundled programs are: deno, ffmpeg and ffprobe next to the app executable
@@ -523,6 +555,8 @@ pub fn run() {
         let done = std::env::current_exe().and_then(|exe| handoff::install_manifest(&exe));
         std::process::exit(if done.is_ok() { 0 } else { 1 });
     }
+    // macOS: tells the updater's swap script that the new version runs (KU-067).
+    ks_utility::app_update::confirm::on_start();
     #[cfg_attr(not(feature = "ks-selftest"), expect(unused_mut))]
     let mut context = tauri::generate_context!();
     #[cfg(feature = "ks-selftest")]
@@ -573,30 +607,11 @@ pub fn run() {
                 manager.set_default_folder(d);
             }
             app.manage(manager.clone());
-            let updater = Arc::new(appupdate::Updater::new(app.package_info().version.to_string(), &data));
-            app.manage(updater.clone());
-            // The daily update check (on unless switched off in Settings), a little after start-up
-            // and then hourly while the app runs.
-            tauri::async_runtime::spawn({
-                let manager = manager.clone();
-                let handle = app.handle().clone();
-                async move {
-                    // Asks again every hour while the app runs; `due` keeps it to once a day.
-                    tokio::time::sleep(ks_utility::app_update::STARTUP_DELAY).await;
-                    loop {
-                        if manager.settings().update_check && updater.due() {
-                            match updater.check().await {
-                                Ok(appupdate::Check::Available { update }) => {
-                                    let _ = handle.emit("update:available", update);
-                                }
-                                Ok(_) => {}
-                                Err(e) => eprintln!("the update check failed: {e}"),
-                            }
-                        }
-                        tokio::time::sleep(ks_utility::app_update::RECHECK_EVERY).await;
-                    }
-                }
-            });
+            let version = app.package_info().version.to_string();
+            let shown = displayed_version(&version, option_env!("KSDM_BUILD_VERSION"));
+            let handle = app.handle().clone();
+            let updater = appupdate::Updater::new(version, shown, &data, Box::new(move |v| drop(handle.emit("update:state", v))));
+            app.manage(Arc::new(updater));
             // Reads the range maps of unfinished downloads after the window is up (Part 7):
             // the list is sent once this is done, and nothing starts before it.
             tauri::async_runtime::spawn({
@@ -721,10 +736,15 @@ pub fn run() {
             open_folder,
             active_downloads,
             update_video_component,
-            app_version,
-            update_status,
+            update_state,
+            update_opened,
+            update_later,
+            set_update_automatic,
             check_for_update,
             install_update,
+            update_not_now,
+            open_update_notes,
+            dismiss_rolled_back,
             set_app_menu,
             open_help,
             notify,

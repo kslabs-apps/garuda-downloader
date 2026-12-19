@@ -6,8 +6,8 @@ const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 
 // issue: DM-011
 test("Check for updates is in Settings and in the app menu on macOS and Windows", () => {
-  const settings = read("../../src/features/settings/SettingsDialog.tsx");
-  assert.match(settings, /common\.appUpdate\.checkButton/);
+  assert.match(read("../../src/features/settings/SettingsDialog.tsx"), /<UpdatesPanel \/>/);
+  assert.match(read("../../src/features/update/UpdatesPanel.tsx"), /mountUpdatesSection\(/);
   const labels = read("../../src/features/menu/appMenu.ts");
   assert.match(labels, /checkUpdates: .*common\.appUpdate\.checkButton/);
   for (const os of ["mac", "windows"]) {
@@ -19,9 +19,9 @@ test("Check for updates is in Settings and in the app menu on macOS and Windows"
 const json = (p: string) => JSON.parse(read(p)) as Record<string, string>;
 
 // issue: DM-012
-test("the menu's Check for updates scrolls Settings to the App updates section", () => {
-  assert.match(read("../../src/features/settings/SettingsDialog.tsx"), /id="app-updates"/);
-  assert.match(read("../../src/App.tsx"), /getElementById\("app-updates"\)[\s\S]*scrollIntoView/);
+test("the menu's Check for updates scrolls Settings to the Updates section and presses its button", () => {
+  assert.match(read("../../src/features/update/UpdatesPanel.tsx"), /id="app-updates"/);
+  assert.match(read("../../src/App.tsx"), /getElementById\("app-updates"\)[\s\S]*scrollIntoView[\s\S]*ks-update-check[\s\S]*click\(\)/);
 });
 
 // issue: DM-013

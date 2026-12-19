@@ -1,57 +1,65 @@
-// App updates (specs/ui.md, "App updates"): one shared state for the banner in the main
-// window and the App updates section in Settings. Rust does the checking, downloading and
-// opening (src-tauri/src/appupdate.rs); the state is ks-utility's `createUpdateStore`
-// (ks-utility specs/app-update.md), whose notes are text keys shown with `t`.
+// App updates (specs/ui.md, "App updates"). Rust checks, downloads and installs
+// (src-tauri/src/appupdate.rs) and owns the state; ks-utility's Updates section and pop-up show
+// it (ks-utility typescript/src/updatesSection.ts). This file joins the two.
 import { useSyncExternalStore } from "react";
-import { createUpdateStore, INSTALL_QUIT_AFTER_MS, MAC_QUIT_AFTER_MS, type UpdateNote, type UpdateState } from "ks-utility";
-import { api, onUpdateAvailable } from "@/features/downloads/api";
-import { quitDelay, storeResult } from "@/features/update/installResult";
-import { isMsg, t, type TextKey } from "@/lib/i18n";
+import { showUpdateDialog, type UpdatesDriver, type UpdatesOptions, type UpdatesState } from "ks-utility";
+import { api, onUpdateState } from "@/features/downloads/api";
+import { t, type TextKey } from "@/lib/i18n";
 
-export type { UpdateState } from "ks-utility";
+let state: UpdatesState = { version: "", automatic: false, status: "idle", update: null, progress: null, message: null, rolledBack: null };
+const listeners = new Set<() => void>();
 
-const store = createUpdateStore(
-  {
-    check: () => api.checkForUpdate(),
-    // Rust installs it in place when it is signed (`app_update::install::install`), or opens it
-    // (`open`); the app then quits, or stays when the update was refused.
-    install: async () => storeResult(await api.installUpdate()),
-    // Rust's errors are message codes already.
-    errorNote: (e) => (isMsg(e) ? { key: e.code, params: e.params } : { key: "common.error.generic" }),
+function set(next: UpdatesState) {
+  state = next;
+  for (const f of listeners) f();
+}
+
+/** Runs a command that answers with the new state. */
+const apply = async (command: Promise<UpdatesState>) => set(await command);
+
+export const updatesDriver: UpdatesDriver = {
+  getState: () => state,
+  subscribe(listener) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
   },
-  "Garuda Downloader",
-);
+  setAutomatic: (on) => apply(api.setUpdateAutomatic(on)),
+  checkNow: () => apply(api.checkForUpdate()),
+  install: () => apply(api.installUpdate()),
+  notNow: () => apply(api.updateNotNow()),
+  openNotes: () => api.openUpdateNotes(),
+  openStorePage: () => {},
+  dismissRolledBack: () => apply(api.dismissRolledBack()),
+};
+
+/** The texts, and where the pop-up goes: inside `body`, so a dialog that is open around it keeps
+ * counting a click in the pop-up as its own. */
+export const updatesOptions = (body: HTMLElement): UpdatesOptions => ({
+  t: (key, params) => t(key as TextKey, params),
+  document: { createElement: (tag: string) => document.createElement(tag), body } as unknown as UpdatesOptions["document"],
+});
+
+/** Something is open over the list: an app dialog, or the update pop-up. */
+export const dialogOpen = () => document.querySelector("[role=dialog],[role=alertdialog],dialog[open]") !== null;
 
 let started = false;
 
-/** Reads the version and any update already found, and listens for the automatic check. */
+/** Once, when the window is drawn: reads the state, and opens the pop-up when the automatic
+ * check (off at first) found a newer version and nothing else is open. */
 export function startUpdates() {
   if (started) return;
   started = true;
-  void api.appVersion().then((v) => store.setCurrent(v));
-  void api.updateStatus().then((available) => available && store.setAvailable(available));
-  void onUpdateAvailable((available) => store.setAvailable(available));
+  void (async () => {
+    await onUpdateState(set);
+    set(await api.updateState());
+    if (!(await api.updateOpened())) return;
+    if (dialogOpen()) await api.updateLater();
+    else showUpdateDialog(updatesDriver, updatesOptions(document.body));
+  })().catch(() => {});
 }
 
-/** "Check for updates". */
-export const checkNow = () => store.checkNow();
-
-/** Downloads the update, checks it and installs or opens it; the app then saves and closes (at
- * once on Windows, after a moment on macOS, while the note says so). A refused update stays. */
-export async function installNow() {
-  const opened = await store.installNow();
-  const delay = opened ? quitDelay(opened as Parameters<typeof quitDelay>[0], { mac: MAC_QUIT_AFTER_MS, install: INSTALL_QUIT_AFTER_MS }) : null;
-  if (delay === 0) await api.quit();
-  else if (delay !== null) setTimeout(() => void api.quit(), delay);
-}
-
-export const dismiss = () => store.dismiss();
-
-/** A note from the store in the interface language. */
-export function noteText(note: UpdateNote | null): string | null {
-  return note && t(note.key as TextKey, note.params);
-}
-
-export function useUpdates(): UpdateState {
-  return useSyncExternalStore(store.subscribe, store.getState);
+/** The line after the new version was handed over, while the app closes; null otherwise. */
+export function useClosingNote(): string | null {
+  const s = useSyncExternalStore(updatesDriver.subscribe, updatesDriver.getState);
+  return s.message && !s.message.failure && s.message.key !== "appUpdate.devBuild" ? t(s.message.key as TextKey, s.message.params) : null;
 }

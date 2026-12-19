@@ -1,31 +1,25 @@
-//! App updates (specs/ui.md, "App updates"): asks GitHub for the newest release of this
-//! app, and when it is newer than the running copy, downloads that release's installer for
-//! this system, checks it against the SHA-256 GitHub lists for the file, and opens it.
+//! App updates (specs/ui.md, "App updates"; ks-utility specs/app-update.md, decision D67).
+//! The rules are ks-utility's: when a check is due, how the update manifest is read, which file
+//! is ours, the signature and the install. This file makes the requests, keeps the few saved
+//! values (`app-update.json`) and tells the interface what to show.
 //!
-//! When it runs: when the user clicks "Check for updates", and once a day after start-up
-//! while "Check for updates automatically" is on (the default). That daily request is the
-//! one exception to "network access only for what the user starts"; the switch turns it
-//! off. Nothing is sent but the request for the release itself.
-//!
-//! Installing is the user's own step: on macOS the disk image opens and the user drags the
-//! app into Applications; on Windows the installer starts and the app closes. No updater
-//! framework and no new dependency: the download goes through our own engine.
-//!
-//! The decisions (versions, the daily schedule, reading the release, which file, the
-//! checksum rule) are the suite's shared ones from `ks_utility::app_update`
-//! (ks-utility `specs/app-update.md`); this file does the request, download and opening.
+//! With the switch off (the default) nothing is asked until the person presses "Check for
+//! updates", and nothing is downloaded or installed until they press Install.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{CancelToken, DownloadOptions};
+use engine::{CancelToken, DownloadOptions, Fetched, Progress};
 use ks_utility::app_update::install::{InstallError, Installation, Trust};
-use ks_utility::app_update::signature::{SIGNATURE_NAME, SUMS_NAME};
-use ks_utility::app_update::{self, Outcome, Platform, Repo};
+use ks_utility::app_update::manifest::{self, MANIFEST_URL, ManifestOutcome, Offer};
+use ks_utility::app_update::signature::{self, SUITE_PUBLIC_KEYS};
+use ks_utility::app_update::{self, MANIFEST_MAX_BYTES, Platform, Repo, confirm};
 use ks_utility::atomic::write_atomic;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::msg;
 use crate::msg::Msg;
@@ -40,212 +34,529 @@ const APP_NAME: &str = "Garuda Downloader";
 const BUNDLE_ID: &str = if DEV { "com.ks.downloadmanager.dev" } else { "com.ks.downloadmanager" };
 
 const REPO: &str = "kslabs-apps/garuda-downloader";
-/// Saved between runs: when the last check was, so restarts do not ask again.
+/// This app's key in the update manifest, and its only program.
+const APP: &str = "garuda-downloader";
+const PART: &str = "app";
+/// The switch, the times of the last checks and what the last one found.
 const STATE_FILE: &str = "app-update.json";
+/// `SHA256SUMS` and its signature are small.
+const MAX_SUMS_BYTES: usize = 64 * 1024;
 
-/// A newer release with an installer for this system.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Available {
-    pub version: String,
-    pub file: String,
-    pub size: u64,
-    #[serde(skip)]
-    url: String,
-    #[serde(skip)]
-    sha256: String,
-    /// The release's tag (`mac-v0.6.0`), where its `SHA256SUMS` and signature are.
-    #[serde(skip)]
-    tag: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "result")]
-pub enum Check {
-    UpToDate { version: String },
-    Available { update: Available },
-}
-
-/// What the interface does once the update was installed or opened (ks-utility's
-/// `app_update::install`): the app then saves and quits, so the new version can replace it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "result")]
-pub enum Opened {
-    /// The installer is starting; the app quits now.
-    Windows,
-    /// The disk image was handed to macOS (an unsigned release, a DEV build, a copy that cannot
-    /// be replaced); the interface quits after ks-utility's `MAC_QUIT_AFTER_MS`, since Finder
-    /// cannot replace a running app.
-    MacCloses,
-    /// A signed update was installed beside the app; the interface quits after
-    /// `INSTALL_QUIT_AFTER_MS` (its own clean-up first) and the new version opens by itself.
-    Installing,
-    /// The signature, checksum, app or version did not pass: nothing was opened or changed.
-    Refused,
-}
-
-impl From<app_update::install::Opened> for Opened {
-    fn from(opened: app_update::install::Opened) -> Self {
-        match opened {
-            app_update::install::Opened::Windows => Opened::Windows,
-            app_update::install::Opened::Mac => Opened::MacCloses,
-        }
-    }
-}
-
-/// What the signed install answered, as the interface needs it. A refusal is a result, not an
-/// error, so the interface shows `common.appUpdate.refused` and the person can try again.
-pub fn opened_from(result: Result<Installation, InstallError>) -> Result<Opened, Msg> {
-    match result {
-        Ok(Installation::Installing) => Ok(Opened::Installing),
-        Ok(Installation::Handed { how, .. }) => Ok(how.into()),
-        Err(InstallError::Refused(_)) => Ok(Opened::Refused),
-        Err(InstallError::Io(e)) => Err(msg!("common.appUpdate.installFailed", detail = e)),
-    }
-}
-
-#[derive(Default, Serialize, Deserialize)]
+/// What is kept between runs. A file of an older version (only `lastCheck`) reads as the
+/// defaults, so the automatic check starts switched off for everybody (D67).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct State {
-    last_check: u64,
+struct Saved {
+    automatic: bool,
+    last_success: Option<u64>,
+    last_attempt: Option<u64>,
+    etag: Option<String>,
+    /// This app's part of the last manifest read, in the manifest's own form, so it goes
+    /// through the same checks again each time it is used.
+    entry: Option<Value>,
+    /// The newest version of the Chrome extension the last check saw.
+    extension: Option<String>,
+    /// An update waits for the next start, because the app was busy when it was found.
+    show_at_start: bool,
 }
 
-pub struct Updater {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Status {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    CouldNotCheck,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct News {
+    version: String,
+    summary: Vec<String>,
+}
+
+impl From<&Offer> for News {
+    fn from(offer: &Offer) -> Self {
+        Self { version: offer.version.clone(), summary: offer.summary.clone() }
+    }
+}
+
+/// A line for the person. `failure`: something went wrong.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Note {
+    key: String,
+    params: Value,
+    failure: bool,
+}
+
+impl Note {
+    fn new(m: &Msg, failure: bool) -> Self {
+        let m = serde_json::to_value(m).unwrap_or_default();
+        Self { key: m["code"].as_str().unwrap_or_default().to_owned(), params: m["params"].clone(), failure }
+    }
+}
+
+/// What the interface shows: ks-utility's `UpdatesState` (typescript/src/updatesSection.ts).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    version: String,
+    automatic: bool,
+    status: Status,
+    update: Option<News>,
+    progress: Option<u8>,
+    message: Option<Note>,
+    rolled_back: Option<String>,
+}
+
+/// How the updater reaches the network; the tests have one of their own.
+pub trait Net: Send + Sync {
+    fn get(&self, url: &str, max: usize, etag: Option<&str>) -> impl Future<Output = Result<Fetched, String>> + Send;
+}
+
+/// The engine's own client.
+pub struct Web;
+
+impl Net for Web {
+    async fn get(&self, url: &str, max: usize, etag: Option<&str>) -> Result<Fetched, String> {
+        engine::fetch_text_if_changed(url, max, etag).await.map_err(|e| e.to_string())
+    }
+}
+
+type Listener = Box<dyn Fn(&View) + Send + Sync>;
+
+pub struct Updater<N = Web> {
     current: String,
+    /// A DEV build or one made from source: it asks nobody and no release replaces it.
+    dev: bool,
+    platform: Option<Platform>,
     dir: PathBuf,
-    found: Mutex<Option<Available>>,
-    /// The newest version of the Chrome extension (a plain or `chrome-v` release), from the
-    /// last check, for the extension's own update notice.
-    extension_latest: Mutex<Option<String>>,
-    busy: AtomicBool,
+    net: N,
+    saved: Mutex<Saved>,
+    view: Mutex<View>,
+    changed: Listener,
+    /// A check or an install runs; a second press does nothing.
+    working: AtomicBool,
+}
+
+/// Clears `working` when the work ends, however it ends.
+struct Working<'a>(&'a AtomicBool);
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Updater {
-    pub fn new(current: String, data_dir: &Path) -> Self {
+    /// `shown`: the version the interface shows (a DEV build's has its commit).
+    /// `changed`: told each time there is something new to show.
+    pub fn new(current: String, shown: String, data_dir: &Path, changed: Listener) -> Self {
+        Self::with(current, shown, DEV, Platform::current(), data_dir, Web, changed)
+    }
+}
+
+impl<N: Net> Updater<N> {
+    fn with(current: String, shown: String, dev: bool, platform: Option<Platform>, data_dir: &Path, net: N, changed: Listener) -> Self {
         // ks-utility's clean-up (KU-037): a downloaded installer goes once its version runs.
         app_update::remove_installed_downloads(&data_dir.join("app-update"), &current);
-        Self { current, dir: data_dir.to_path_buf(), found: Mutex::new(None), extension_latest: Mutex::new(None), busy: AtomicBool::new(false) }
+        let saved: Saved = std::fs::read(data_dir.join(STATE_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice(crate::store::without_bom_bytes(&b)).ok())
+            .unwrap_or_default();
+        let view = View {
+            version: shown,
+            automatic: saved.automatic,
+            status: Status::Idle,
+            update: None,
+            progress: None,
+            message: None,
+            rolled_back: None,
+        };
+        let updater = Self {
+            dev: dev || app_update::is_dev_build(&current) || app_update::parse_version(&current).is_none(),
+            current,
+            platform,
+            dir: data_dir.to_path_buf(),
+            net,
+            saved: Mutex::new(saved),
+            view: Mutex::new(view),
+            changed,
+            working: AtomicBool::new(false),
+        };
+        let known = updater.known();
+        updater.lock_view().update = known.as_ref().map(News::from);
+        updater
     }
 
-    pub fn current(&self) -> &str {
-        &self.current
+    fn lock_view(&self) -> MutexGuard<'_, View> {
+        self.view.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The update found by the last check, if any.
-    pub fn found(&self) -> Option<Available> {
-        self.found.lock().ok()?.clone()
+    pub fn view(&self) -> View {
+        self.lock_view().clone()
     }
 
-    /// The extension's newest released version (its own `chrome-v` tags or a plain tag), for
-    /// the extension's notice; the extension compares it with its own version.
+    /// Changes what the interface shows and tells it.
+    fn show(&self, change: impl FnOnce(&mut View)) -> View {
+        let view = {
+            let mut view = self.lock_view();
+            change(&mut view);
+            view.clone()
+        };
+        (self.changed)(&view);
+        view
+    }
+
+    fn saved(&self) -> Saved {
+        self.saved.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Changes what is kept, and writes it.
+    fn save(&self, change: impl FnOnce(&mut Saved)) {
+        let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
+        change(&mut saved);
+        let _ = std::fs::create_dir_all(&self.dir);
+        if let Ok(data) = serde_json::to_vec(&*saved)
+            && let Err(e) = write_atomic(&self.dir.join(STATE_FILE), &data)
+        {
+            eprintln!("the update state was not saved: {e}");
+        }
+    }
+
+    fn read(&self, body: &str) -> ManifestOutcome {
+        match self.platform {
+            Some(p) => manifest::read_manifest(body, APP, PART, p, &self.current),
+            None => ManifestOutcome::CouldNotCheck,
+        }
+    }
+
+    /// The update the last check found, while it is newer than the running version. No request.
+    fn known(&self) -> Option<Offer> {
+        if self.dev {
+            return None;
+        }
+        match self.read(&self.saved().entry?.to_string()) {
+            ManifestOutcome::Available(offer) => Some(offer),
+            _ => None,
+        }
+    }
+
+    /// The Chrome extension's newest released version, for the extension's own notice; it
+    /// compares it with its own version.
     pub fn extension_latest(&self) -> Option<String> {
-        self.extension_latest.lock().ok()?.clone()
+        self.saved().extension
     }
 
-    /// The daily check is due: a tagged production build, and no check in the last day. A
-    /// DEV build never checks: it would only find production versions.
-    pub fn due(&self) -> bool {
-        if DEV {
+    /// "Check for updates automatically".
+    pub fn set_automatic(&self, on: bool) -> View {
+        self.save(|s| {
+            s.automatic = on;
+            s.show_at_start &= on;
+        });
+        self.show(|v| v.automatic = on)
+    }
+
+    /// The update found waits for the next start (something else is on the screen).
+    pub fn show_at_next_start(&self) {
+        self.save(|s| s.show_at_start = true);
+    }
+
+    fn start_working(&self) -> Option<Working<'_>> {
+        (!self.working.swap(true, Ordering::SeqCst)).then(|| Working(&self.working))
+    }
+
+    /// The app was opened and its window is drawn. One request at most, and only with the switch
+    /// on and a check due. True when the pop-up should open now: not while `busy` (downloads
+    /// run), then it waits for the next start.
+    pub async fn opened(&self, busy: impl Fn() -> bool) -> bool {
+        let Some(_working) = self.start_working() else { return false };
+        if let Some(failed) = confirm::failed_update(BUNDLE_ID) {
+            // A later version runs by now: the old failure is of no interest.
+            if app_update::is_newer(&failed.version, &self.current) {
+                self.show(|v| v.rolled_back = Some(failed.version));
+            } else {
+                confirm::clear_failed_update(BUNDLE_ID);
+            }
+        }
+        if self.dev {
             return false;
         }
-        let last = std::fs::read(self.dir.join(STATE_FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<State>(crate::store::without_bom_bytes(&b)).ok())
-            .filter(|s| s.last_check > 0)
-            .map(|s| UNIX_EPOCH + Duration::from_secs(s.last_check));
-        app_update::check_due(true, &self.current, last, SystemTime::now())
+        let saved = self.saved();
+        let waiting = self.known().filter(|_| saved.show_at_start);
+        let found = match waiting {
+            Some(_) => true,
+            None => self.due(&saved) && matches!(self.ask_manifest().await, ManifestOutcome::Available(_)),
+        };
+        let known = self.known();
+        self.show(|v| v.update = known.as_ref().map(News::from));
+        let wait = found && busy();
+        if saved.show_at_start != wait {
+            self.save(|s| s.show_at_start = wait);
+        }
+        found && !wait
     }
 
-    pub async fn check(&self) -> Result<Check, Msg> {
-        // A DEV build installs next to the production app and is replaced by the next DEV
-        // build by hand; it never offers a production file.
-        if DEV {
-            return Err(msg!("appUpdate.devBuild"));
+    fn due(&self, saved: &Saved) -> bool {
+        let time = |secs: Option<u64>| secs.and_then(|s| UNIX_EPOCH.checked_add(Duration::from_secs(s)));
+        app_update::check_due_after(saved.automatic, &self.current, time(saved.last_success), time(saved.last_attempt), SystemTime::now())
+    }
+
+    /// "Check for updates": always asks, and asks GitHub's release list once if the manifest
+    /// cannot be read.
+    pub async fn check_now(&self) -> View {
+        if self.dev {
+            return self.show(|v| v.message = Some(Note::new(&msg!("appUpdate.devBuild"), false)));
         }
-        let repo = repo();
-        // The release list, not `releases/latest`: each platform has its own releases
-        // (`mac-v…`, `windows-v…`, `chrome-v…`), and a plain `v…` is every platform's.
-        let json = engine::fetch_text(&repo.releases_api_url(), app_update::MAX_RESPONSE_BYTES)
-            .await
-            .map_err(|e| msg!("common.appUpdate.checkFailed", detail = e))?;
-        let _ = std::fs::create_dir_all(&self.dir);
-        if let Ok(data) = serde_json::to_vec(&State { last_check: now_secs() }) {
-            let _ = write_atomic(&self.dir.join(STATE_FILE), &data);
+        let Some(_working) = self.start_working() else { return self.view() };
+        self.show(|v| {
+            v.status = Status::Checking;
+            v.message = None;
+        });
+        let mut outcome = self.ask_manifest().await;
+        if outcome == ManifestOutcome::CouldNotCheck {
+            outcome = self.ask_releases().await;
         }
-        if let Ok(mut e) = self.extension_latest.lock() {
-            *e = app_update::parse_releases(&json, &repo, Platform::Chrome).map(|t| t.release.version);
-        }
-        let platform = Platform::current().ok_or_else(|| msg!("common.appUpdate.unreadable"))?;
-        let tagged = app_update::parse_releases(&json, &repo, platform).ok_or_else(|| msg!("common.appUpdate.unreadable"))?;
-        let (release, tag) = (tagged.release, tagged.tag);
-        let asset = app_update::pick_asset(&release.assets, platform, &repo);
-        let found = match app_update::decide(&release, &self.current, asset) {
-            Outcome::UpToDate { .. } => None,
-            Outcome::NoInstaller { version } => return Err(msg!("common.appUpdate.noInstaller", version = version)),
-            Outcome::Available { version, asset } => {
-                Some(Available { version, file: asset.name, size: asset.size, url: asset.url, sha256: asset.sha256, tag })
+        self.show(|v| match &outcome {
+            ManifestOutcome::Available(offer) => {
+                v.status = Status::Available;
+                v.update = Some(offer.into());
             }
-        };
-        if let Ok(mut f) = self.found.lock() {
-            f.clone_from(&found);
-        }
-        Ok(match found {
-            Some(update) => Check::Available { update },
-            None => Check::UpToDate { version: self.current.clone() },
+            ManifestOutcome::UpToDate => {
+                v.status = Status::UpToDate;
+                v.update = None;
+            }
+            ManifestOutcome::CouldNotCheck => v.status = Status::CouldNotCheck,
         })
     }
 
-    /// Downloads the installer found by the last check, checks it, and opens it.
-    pub async fn install(&self) -> Result<Opened, Msg> {
-        let update = self.found().ok_or_else(|| msg!("common.appUpdate.none"))?;
-        if self.busy.swap(true, Ordering::SeqCst) {
-            return Err(msg!("common.appUpdate.busy"));
+    async fn ask_manifest(&self) -> ManifestOutcome {
+        self.save(|s| s.last_attempt = Some(now_secs()));
+        let saved = self.saved();
+        let etag = saved.etag.filter(|_| saved.entry.is_some());
+        match self.net.get(MANIFEST_URL, MANIFEST_MAX_BYTES, etag.as_deref()).await {
+            // "Not changed" says nothing about this copy: an update put off is still one.
+            Ok(Fetched::NotModified) => {
+                let outcome = self.read(&saved.entry.unwrap_or_default().to_string());
+                if outcome == ManifestOutcome::CouldNotCheck {
+                    // What was kept cannot be read any more: ask for all of it next time.
+                    self.save(|s| s.etag = None);
+                } else {
+                    self.save(|s| s.last_success = Some(now_secs()));
+                }
+                outcome
+            }
+            Ok(Fetched::Text { body, etag }) => {
+                let outcome = self.read(&body);
+                if outcome != ManifestOutcome::CouldNotCheck
+                    && let Some(entry) = own_entry(&body)
+                {
+                    let extension = extension_version(&entry);
+                    self.succeeded(entry, etag, extension);
+                }
+                outcome
+            }
+            Err(e) => {
+                eprintln!("the update check failed: {e}");
+                ManifestOutcome::CouldNotCheck
+            }
         }
-        let result = self.fetch_and_open(&update).await;
-        self.busy.store(false, Ordering::SeqCst);
-        result
     }
 
-    async fn fetch_and_open(&self, update: &Available) -> Result<Opened, Msg> {
+    /// GitHub's own list, after a failed manifest and only for a person who asked.
+    async fn ask_releases(&self) -> ManifestOutcome {
+        let repo = repo();
+        let Some(platform) = self.platform else { return ManifestOutcome::CouldNotCheck };
+        let Ok(Fetched::Text { body, .. }) = self.net.get(&repo.releases_api_url(), app_update::MAX_RESPONSE_BYTES, None).await else {
+            return ManifestOutcome::CouldNotCheck;
+        };
+        let Some(entry) = entry_from_releases(&body, &repo, platform) else { return ManifestOutcome::CouldNotCheck };
+        let outcome = self.read(&entry.to_string());
+        if outcome != ManifestOutcome::CouldNotCheck {
+            let extension = app_update::parse_releases(&body, &repo, Platform::Chrome).map(|t| t.release.version);
+            self.succeeded(entry, None, extension);
+        }
+        outcome
+    }
+
+    fn succeeded(&self, entry: Value, etag: Option<String>, extension: Option<String>) {
+        self.save(|s| {
+            s.last_success = Some(now_secs());
+            s.entry = Some(entry);
+            s.etag = etag;
+            if extension.is_some() {
+                s.extension = extension;
+            }
+        });
+    }
+
+    /// "Not now": Settings still shows the update.
+    pub fn not_now(&self) -> View {
+        self.save(|s| s.show_at_start = false);
+        self.show(|v| v.message = None)
+    }
+
+    /// The page "Release notes" opens.
+    pub fn notes_url(&self) -> Option<String> {
+        self.known().map(|o| o.release_page_url(&repo()))
+    }
+
+    pub fn dismiss_rolled_back(&self) -> View {
+        confirm::clear_failed_update(BUNDLE_ID);
+        self.show(|v| v.rolled_back = None)
+    }
+
+    /// "Install": downloads the update, checks it and hands it over. `blocked`: downloads run
+    /// that would be lost, because their server cannot continue them; asked before the download
+    /// and again before the install. Returns how long the app stays before it must quit, or
+    /// `None` when nothing was installed (the interface then shows why).
+    pub async fn install(&self, blocked: impl Fn() -> bool) -> Option<Duration> {
+        let offer = self.known()?;
+        let working = self.start_working()?;
+        self.save(|s| s.show_at_start = false);
+        self.show(|v| {
+            v.message = None;
+            v.progress = Some(0);
+        });
+        match self.fetch_and_install(&offer, blocked).await {
+            Ok(how) => {
+                let (note, after) = handed(how);
+                // The app quits in a moment and stays "working" until then: nothing more to press.
+                std::mem::forget(working);
+                self.show(|v| {
+                    v.progress = None;
+                    v.status = Status::Idle;
+                    v.update = None;
+                    v.message = Some(Note::new(&note, false));
+                });
+                Some(after)
+            }
+            Err(why) => {
+                self.show(|v| {
+                    v.progress = None;
+                    v.message = Some(Note::new(&why, true));
+                });
+                None
+            }
+        }
+    }
+
+    async fn fetch_and_install(&self, offer: &Offer, blocked: impl Fn() -> bool) -> Result<Installation, Msg> {
+        let running = || msg!("appUpdate.downloadsRunning");
+        if blocked() {
+            return Err(running());
+        }
+        let failed = |e: String| msg!("common.appUpdate.downloadFailed", detail = e);
+        let repo = repo();
+        let sums = self.small(&offer.sums_url(&repo)).await.map_err(failed)?;
+        let sig = self.small(&offer.sums_sig_url(&repo)).await.map_err(failed)?;
+        let expected = vouched_checksum(offer, &sums, &sig, &SUITE_PUBLIC_KEYS).ok_or_else(|| msg!("common.appUpdate.refused"))?;
+
         let dir = self.dir.join("app-update");
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).map_err(|e| msg!("common.appUpdate.downloadFailed", detail = e))?;
-        let file = dir.join(&update.file);
-        let options = DownloadOptions { cancel: CancelToken::new(), connections: 4, ..DownloadOptions::default() };
-        engine::download(&update.url, &file, options).await.map_err(|e| msg!("common.appUpdate.downloadFailed", detail = e))?;
+        std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
+        let file = dir.join(&offer.asset);
+        self.download(&offer.asset_url(&repo), &file).await.map_err(failed)?;
         let got = crate::component::sha256(&file).await.ok_or_else(|| msg!("appUpdate.hash"))?;
-        if !ks_utility::sha256::sha256_matches(&got, &update.sha256) {
+        if !ks_utility::sha256::sha256_matches(&got, &expected) {
             let _ = std::fs::remove_file(&file);
             return Err(msg!("common.appUpdate.damaged"));
         }
-        // macOS: the release's signed checksums let ks-utility replace the app in place, without
-        // Gatekeeper's prompt. Any other system, or a release without SHA256SUMS, keeps the
-        // handover (the digest above already matched).
-        let signed = if cfg!(target_os = "macos") { self.signed_files(&update.tag).await } else { None };
-        let current = self.current.clone();
-        let opened = tokio::task::spawn_blocking(move || -> Result<Opened, Msg> {
-            if let Some((sums, signature)) = signed {
-                let trust = Trust::suite(BUNDLE_ID, &current);
-                return opened_from(app_update::install::install(&file, APP_NAME, &sums, signature.as_deref(), &trust));
-            }
-            // ks-utility marks it as downloaded from the internet (quarantine or Mark of the Web, so
-            // the system checks it as it would a browser download) and opens it.
-            app_update::install::open(&file, APP_NAME)
-                .map(Opened::from)
-                .map_err(|e| msg!("common.appUpdate.openFailed", detail = e))
-        })
-        .await
-        .map_err(|e| msg!("common.appUpdate.openFailed", detail = e))??;
-        Ok(opened)
+        if blocked() {
+            return Err(running());
+        }
+        let trust = Trust::suite(BUNDLE_ID, &self.current);
+        // macOS: ks-utility replaces the app in place; Windows: it opens the installer. The person
+        // asked for this version, also when it was rolled back before.
+        tokio::task::spawn_blocking(move || app_update::install::install_retrying(&file, APP_NAME, sums.as_bytes(), Some(&sig), &trust, true))
+            .await
+            .map_err(|e| msg!("common.appUpdate.installFailed", detail = e))?
+            .map_err(|e| why_not(&e))
     }
 
-    /// The release's `SHA256SUMS` and, when it has one, its signature; `None` without the sums.
-    async fn signed_files(&self, tag: &str) -> Option<(Vec<u8>, Option<String>)> {
-        let base = format!("{}{tag}/", repo().download_prefix());
-        let sums = engine::fetch_text(&format!("{base}{SUMS_NAME}"), app_update::MAX_RESPONSE_BYTES).await.ok()?;
-        let signature = engine::fetch_text(&format!("{base}{SIGNATURE_NAME}"), 4096).await.ok();
-        Some((sums.into_bytes(), signature))
+    async fn small(&self, url: &str) -> Result<String, String> {
+        match self.net.get(url, MAX_SUMS_BYTES, None).await? {
+            Fetched::Text { body, .. } => Ok(body),
+            Fetched::NotModified => Err("HTTP 304".into()),
+        }
     }
+
+    /// Downloads with our own engine, showing the percentage a few times a second.
+    async fn download(&self, url: &str, file: &Path) -> Result<(), String> {
+        let progress = Progress::new();
+        let options = DownloadOptions { cancel: CancelToken::new(), connections: 4, progress: progress.clone(), ..DownloadOptions::default() };
+        let download = engine::download(url, file, options);
+        tokio::pin!(download);
+        loop {
+            tokio::select! {
+                done = &mut download => return done.map(drop).map_err(|e| e.to_string()),
+                () = tokio::time::sleep(Duration::from_millis(250)) => {
+                    let now = progress.snapshot();
+                    let percent = percent(now.received, now.total);
+                    if self.view().progress != Some(percent) {
+                        self.show(|v| v.progress = Some(percent));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn percent(received: u64, total: Option<u64>) -> u8 {
+    total.filter(|t| *t > 0).map_or(0, |t| (u128::from(received) * 100 / u128::from(t)).min(100) as u8)
+}
+
+/// The checksum the release's signed list gives for the offered file; `None` when the signature
+/// is not ours, the file is not listed, or the manifest named another file. Then nothing is
+/// downloaded.
+fn vouched_checksum(offer: &Offer, sums: &str, sig: &str, keys: &[&str]) -> Option<String> {
+    if signature::check(sums.as_bytes(), sig, keys) != signature::Check::Valid {
+        return None;
+    }
+    signature::checksum(sums.as_bytes(), &offer.asset).filter(|c| offer.sha256.as_ref().is_none_or(|s| s == c))
+}
+
+/// What the interface says once the update was handed over, and how long the app stays to say it.
+/// It then saves and quits as with Quit, so the new version can replace it.
+fn handed(how: Installation) -> (Msg, Duration) {
+    use app_update::install::{INSTALL_QUIT_AFTER, MAC_QUIT_AFTER, Opened};
+    match how {
+        Installation::Installing => (msg!("common.appUpdate.installing", app = APP_NAME), INSTALL_QUIT_AFTER),
+        Installation::Handed { how: Opened::Mac, .. } => (msg!("common.appUpdate.openedMacCloses", app = APP_NAME), MAC_QUIT_AFTER),
+        Installation::Handed { how: Opened::Windows, .. } => (msg!("common.appUpdate.openedWindows"), Duration::ZERO),
+    }
+}
+
+fn why_not(e: &InstallError) -> Msg {
+    match e {
+        InstallError::Refused(_) => msg!("common.appUpdate.refused"),
+        InstallError::Io(e) => msg!("common.appUpdate.installFailed", detail = e),
+    }
+}
+
+/// This app's part of the manifest, alone and in the same form.
+fn own_entry(body: &str) -> Option<Value> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    Some(json!({ "schema": root.get("schema")?, "apps": { APP: root.get("apps")?.get(APP)? } }))
+}
+
+/// GitHub's newest release for `platform`, in the manifest's form (it has no summary).
+fn entry_from_releases(list: &str, repo: &Repo, platform: Platform) -> Option<Value> {
+    let found = app_update::parse_releases(list, repo, platform)?;
+    let asset = app_update::pick_asset(&found.release.assets, platform, repo)?;
+    let file = json!({ "version": found.release.version, "tag": found.tag, "asset": asset.name, "sha256": asset.sha256, "summary": [] });
+    Some(json!({ "schema": 1, "apps": { APP: { PART: { manifest::platform_key(platform)?: file } } } }))
+}
+
+/// A plain `v…` release holds the extension too. The manifest has no line for the extension, so a
+/// `chrome-v…` release of its own is only seen in GitHub's list.
+fn extension_version(entry: &Value) -> Option<String> {
+    entry["apps"][APP][PART]
+        .as_object()?
+        .values()
+        .filter_map(|file| app_update::tag_version(file["tag"].as_str()?, Platform::Chrome))
+        .reduce(|a, b| if app_update::is_newer(&b, &a) { b } else { a })
 }
 
 fn now_secs() -> u64 {
@@ -261,194 +572,4 @@ mod tests {
     use super::*;
 
     include!("appupdate_test.rs");
-
-    #[test]
-    fn the_app_quits_at_once_on_windows_and_after_a_moment_on_macos() {
-        assert_eq!(Opened::from(app_update::install::Opened::Windows), Opened::Windows);
-        assert_eq!(Opened::from(app_update::install::Opened::Mac), Opened::MacCloses);
-        // The interface waits ks-utility's MAC_QUIT_AFTER_MS, the same as Rust's MAC_QUIT_AFTER.
-        assert_eq!(app_update::install::MAC_QUIT_AFTER.as_millis(), 6000);
-        assert_eq!(app_update::install::INSTALL_QUIT_AFTER.as_millis(), 1500);
-    }
-
-    // issue: DM-002
-    #[test]
-    fn the_signed_install_answers_become_what_the_interface_shows() {
-        use app_update::install::{Refusal, Why};
-        assert_eq!(opened_from(Ok(Installation::Installing)), Ok(Opened::Installing));
-        let handed = |how, why| opened_from(Ok(Installation::Handed { how, why }));
-        assert_eq!(handed(app_update::install::Opened::Mac, Why::NotSigned), Ok(Opened::MacCloses));
-        assert_eq!(handed(app_update::install::Opened::Mac, Why::Translocated), Ok(Opened::MacCloses));
-        // The quarantine mark could not be taken off the staged app (KU-038): the disk image is opened, as for the other reasons.
-        assert_eq!(handed(app_update::install::Opened::Mac, Why::QuarantineRemains), Ok(Opened::MacCloses));
-        assert_eq!(handed(app_update::install::Opened::Windows, Why::NotMac), Ok(Opened::Windows));
-        for r in [Refusal::Signature, Refusal::Checksum, Refusal::WrongApp, Refusal::NotNewer] {
-            assert_eq!(opened_from(Err(InstallError::Refused(r))), Ok(Opened::Refused), "{r:?} is shown as refused, never installed");
-        }
-        let failed = opened_from(Err(InstallError::Io(std::io::Error::other("disk full"))));
-        assert_eq!(failed, Err(msg!("common.appUpdate.installFailed", detail = "disk full")));
-    }
-
-    /// The interface sends these exact words to the TypeScript store.
-    // issue: DM-002
-    #[test]
-    fn the_results_are_named_for_the_interface() {
-        let name = |o: Opened| serde_json::to_string(&o).unwrap();
-        assert_eq!(name(Opened::Installing), r#"{"result":"installing"}"#);
-        assert_eq!(name(Opened::Refused), r#"{"result":"refused"}"#);
-        assert_eq!(name(Opened::MacCloses), r#"{"result":"macCloses"}"#);
-        assert_eq!(name(Opened::Windows), r#"{"result":"windows"}"#);
-    }
-
-    #[test]
-    fn our_bundle_identifier_is_the_one_in_tauri_conf() {
-        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        assert_eq!(conf["identifier"].as_str(), Some("com.ks.downloadmanager"));
-        assert!(BUNDLE_ID.starts_with("com.ks.downloadmanager"));
-    }
-
-    const NAMES: [&str; 4] = [
-        "ks-download-manager-extension-v0.2.0.zip",
-        "ks-download-manager-v0.2.0-macos-arm64.dmg",
-        "ks-download-manager-v0.2.0-macos-x64.dmg",
-        "ks-download-manager-v0.2.0-windows-x64-setup-beta.exe",
-    ];
-
-    fn release_json() -> String {
-        let assets: Vec<String> = NAMES
-            .iter()
-            .map(|n| {
-                format!(
-                    r#"{{"name":"{n}","size":1234,"digest":"sha256:{}","browser_download_url":"https://github.com/{REPO}/releases/download/v0.2.0/{n}"}}"#,
-                    "a".repeat(64)
-                )
-            })
-            .collect();
-        format!(r#"{{"tag_name":"v0.2.0","assets":[{}]}}"#, assets.join(","))
-    }
-
-    #[test]
-    fn our_release_files_match_the_shared_rules() {
-        let release = app_update::parse_release(&release_json(), &repo()).unwrap();
-        assert_eq!(release.version, "0.2.0");
-        let pick = |p| app_update::pick_asset(&release.assets, p, &repo()).map(|a| a.name.as_str());
-        assert_eq!(pick(Platform::MacosArm64), Some(NAMES[1]));
-        assert_eq!(pick(Platform::MacosX64), Some(NAMES[2]));
-        assert_eq!(pick(Platform::WindowsX64), Some(NAMES[3]));
-        assert!(Platform::current().is_some(), "built for a platform we release for");
-        assert_eq!(repo().latest_release_api_url(), format!("https://api.github.com/repos/{REPO}/releases/latest"));
-    }
-
-    /// A release list with a plain release and one of each platform's own: each platform finds
-    /// its newest release (its own or a plain one) and its own file, and the extension its version.
-    #[test]
-    fn each_platform_reads_its_own_releases_from_the_list() {
-        let release = |tag: &str, files: &[&str]| -> String {
-            let assets: Vec<String> = files
-                .iter()
-                .map(|n| format!(r#"{{"name":"{n}","size":9,"digest":"sha256:{}","browser_download_url":"https://github.com/{REPO}/releases/download/{tag}/{n}"}}"#, "b".repeat(64)))
-                .collect();
-            format!(r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,"assets":[{}]}}"#, assets.join(","))
-        };
-        let list = format!(
-            "[{},{},{},{}]",
-            release("chrome-v0.2.3", &["ks-download-manager-extension-v0.2.3.zip"]),
-            release("windows-v0.2.2", &["ks-download-manager-v0.2.2-windows-x64-setup-beta.exe"]),
-            release("mac-v0.2.1", &["ks-download-manager-v0.2.1-macos-arm64.dmg", "ks-download-manager-v0.2.1-macos-x64.dmg"]),
-            release("v0.2.0", &NAMES),
-        );
-        let newest = |p| app_update::parse_releases(&list, &repo(), p).map(|t| (t.release.version, t.tag));
-        assert_eq!(newest(Platform::MacosArm64), Some(("0.2.1".into(), "mac-v0.2.1".into())));
-        assert_eq!(newest(Platform::WindowsX64), Some(("0.2.2".into(), "windows-v0.2.2".into())));
-        assert_eq!(newest(Platform::Chrome), Some(("0.2.3".into(), "chrome-v0.2.3".into())));
-        let mac = app_update::parse_releases(&list, &repo(), Platform::MacosArm64).unwrap().release;
-        let file = app_update::pick_asset(&mac.assets, Platform::MacosArm64, &repo()).map(|a| a.name.clone());
-        assert_eq!(file.as_deref(), Some("ks-download-manager-v0.2.1-macos-arm64.dmg"));
-        // Before any platform release, the plain one is every platform's.
-        let plain = format!("[{}]", release("v0.2.0", &NAMES));
-        assert_eq!(app_update::parse_releases(&plain, &repo(), Platform::WindowsX64).map(|t| t.release.version).as_deref(), Some("0.2.0"));
-        assert_eq!(repo().releases_api_url(), format!("https://api.github.com/repos/{REPO}/releases?per_page={}", app_update::RELEASES_PER_PAGE));
-    }
-
-    /// The real asset list of the published v0.6.1 release (test-data/release-v0.6.1.json, as the
-    /// GitHub API returned it) goes through the same rules as a check: an installed 0.6.0 (and
-    /// 0.5.1) is offered this release's own file for its system, and 0.6.1 is up to date.
-    #[test]
-    fn the_published_release_is_found_by_older_versions() {
-        let list = format!("[{}]", include_str!("../test-data/release-v0.6.1.json"));
-        let offer = |p, current: &str| {
-            let tagged = app_update::parse_releases(&list, &repo(), p).expect("the release is read");
-            let asset = app_update::pick_asset(&tagged.release.assets, p, &repo());
-            app_update::decide(&tagged.release, current, asset)
-        };
-        for current in ["0.5.1", "0.6.0"] {
-            match offer(Platform::MacosArm64, current) {
-                Outcome::Available { version, asset } => {
-                    assert_eq!(version, "0.6.1");
-                    assert_eq!(asset.name, "ks-download-manager-v0.6.1-macos-arm64.dmg");
-                }
-                _ => panic!("{current} on a Mac is offered the disk image"),
-            }
-            match offer(Platform::WindowsX64, current) {
-                Outcome::Available { asset, .. } => assert_eq!(asset.name, "ks-download-manager-v0.6.1-windows-x64-setup-beta.exe"),
-                _ => panic!("{current} on Windows is offered the installer"),
-            }
-        }
-        assert!(matches!(offer(Platform::MacosArm64, "0.6.1"), Outcome::UpToDate { .. }));
-        assert!(app_update::parse_releases(&list, &repo(), Platform::Chrome).is_some());
-    }
-
-    /// Windows is no longer a Beta, so 0.6.2's installer has no `-beta` in its name: an installed 0.6.1 (and 0.6.0)
-    /// still finds it, because the rules look for an x64 installer, not for a word.
-    #[test]
-    fn an_installer_without_beta_in_its_name_is_offered_to_older_versions() {
-        let name = "ks-download-manager-v0.6.2-windows-x64-setup.exe";
-        let list = format!(
-            r#"[{{"tag_name":"v0.6.2","draft":false,"prerelease":false,"assets":[{{"name":"{name}","size":9,"digest":"sha256:{}","browser_download_url":"https://github.com/{REPO}/releases/download/v0.6.2/{name}"}}]}}]"#,
-            "c".repeat(64)
-        );
-        for current in ["0.6.1", "0.6.0"] {
-            let tagged = app_update::parse_releases(&list, &repo(), Platform::WindowsX64).expect("the release is read");
-            let asset = app_update::pick_asset(&tagged.release.assets, Platform::WindowsX64, &repo());
-            match app_update::decide(&tagged.release, current, asset) {
-                Outcome::Available { version, asset } => {
-                    assert_eq!(version, "0.6.2");
-                    assert_eq!(asset.name, name);
-                }
-                _ => panic!("{current} on Windows is offered the installer"),
-            }
-        }
-    }
-
-    /// The DEV build never checks, never offers a production file.
-    #[cfg(feature = "dev")]
-    #[test]
-    fn a_dev_build_never_checks() {
-        let dir = std::env::temp_dir().join(format!("ks-appupdate-dev-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let u = Updater::new("0.4.2".into(), &dir);
-        assert!(!u.due());
-        let err = tauri::async_runtime::block_on(u.check()).err().unwrap();
-        assert_eq!(err, msg!("appUpdate.devBuild"));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[cfg(not(feature = "dev"))]
-    #[test]
-    fn the_daily_check_waits_a_day_and_skips_development_builds() {
-        let day = app_update::CHECK_INTERVAL.as_secs();
-        let dir = std::env::temp_dir().join(format!("ks-appupdate-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(!Updater::new(app_update::DEV_VERSION.into(), &dir).due(), "a build without a tag never checks by itself");
-        let u = Updater::new("0.1.3".into(), &dir);
-        assert!(u.due(), "never checked");
-        std::fs::write(dir.join(STATE_FILE), format!(r#"{{"lastCheck":{}}}"#, now_secs() - 60)).unwrap();
-        assert!(!u.due(), "checked a minute ago");
-        std::fs::write(dir.join(STATE_FILE), format!(r#"{{"lastCheck":{}}}"#, now_secs() - day - 1)).unwrap();
-        assert!(u.due(), "checked over a day ago");
-        std::fs::write(dir.join(STATE_FILE), format!(r#"{{"lastCheck":{}}}"#, now_secs() + 3600)).unwrap();
-        assert!(u.due(), "a last check in the future (clock set back) does not block checks");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 }
