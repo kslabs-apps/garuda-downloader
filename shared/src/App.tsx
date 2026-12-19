@@ -12,8 +12,7 @@ import { DeleteDialog } from "@/features/downloads/DeleteDialog";
 import { QueuesDialog } from "@/features/queues/QueuesDialog";
 import { SettingsDialog } from "@/features/settings/SettingsDialog";
 import { FirstRunNotice } from "@/features/notice/FirstRunNotice";
-import { UpdateBanner } from "@/features/update/UpdateBanner";
-import { checkNow, startUpdates } from "@/features/update/appUpdate";
+import { dialogOpen, startUpdates, useClosingNote } from "@/features/update/appUpdate";
 import { onMenu, startAppMenu } from "@/features/menu/appMenu";
 import { startNotifications } from "@/features/notify/notifications";
 import type { Category } from "@/features/downloads/types";
@@ -70,12 +69,12 @@ export default function App() {
   // Drag and drop: a link from a browser or another app, or a .webloc/.url file.
   const canDrop = (e: React.DragEvent) => ["text/uri-list", "text/plain", "Files"].some((t) => e.dataTransfer.types.includes(t));
   const onDragOver = (e: React.DragEvent) => {
-    if (!canDrop(e) || document.querySelector("[role=dialog],[role=alertdialog]")) return;
+    if (!canDrop(e) || dialogOpen()) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
   };
   const onDrop = async (e: React.DragEvent) => {
-    if (document.querySelector("[role=dialog],[role=alertdialog]")) return;
+    if (dialogOpen()) return;
     e.preventDefault();
     let link = linkFromText(e.dataTransfer.getData("text/uri-list")) ?? linkFromText(e.dataTransfer.getData("text/plain"));
     const file = e.dataTransfer.files[0];
@@ -130,8 +129,9 @@ export default function App() {
     if (filter.kind === "queue" && filter.queue !== null && !queues.some((q) => q.id === filter.queue)) setFilter({ kind: "all" });
   }, [filter, queues]);
 
-  // App updates: the version, an update already found, and the start-up check's result.
+  // App updates: their state, and the automatic check when it is switched on.
   useEffect(startUpdates, []);
+  const closingNote = useClosingNote();
 
   // The menu bar (macOS): its labels, and what each item does (the same as the toolbar or
   // the shortcut). The handler is kept in a ref so it always sees the current selection.
@@ -149,13 +149,15 @@ export default function App() {
         return setSettingsOpen(true);
       case "checkUpdates":
         setSettingsOpen(true);
-        // Settings opens at the top: bring "App updates" into view and mark it (DM-012).
+        // Settings opens at the top: bring "Updates" into view, mark it (DM-012) and press its
+        // button, so a newer version opens its pop-up there.
         setTimeout(() => {
           const el = document.getElementById("app-updates");
           el?.scrollIntoView({ block: "start", behavior: "smooth" });
           el?.classList.add("ring-2", "ring-primary", "rounded-md", "p-2");
+          el?.querySelector<HTMLButtonElement>(".ks-update-check")?.click();
         }, 300);
-        return void checkNow();
+        return;
       case "add":
         return setAdding(true);
       case "queues":
@@ -215,7 +217,7 @@ export default function App() {
       } else if (mod && e.key.toLowerCase() === "f") {
         e.preventDefault();
         searchRef.current?.focus();
-      } else if (document.querySelector("[role=dialog],[role=alertdialog]") || typing(e) || !selected) {
+      } else if (dialogOpen() || typing(e) || !selected) {
         return;
       } else if (e.key === " ") {
         e.preventDefault();
@@ -268,7 +270,11 @@ export default function App() {
             onStopQueue={stopQueue}
           />
           <main className="flex min-w-0 flex-1 flex-col">
-            <UpdateBanner />
+            {closingNote && (
+              <div role="status" className="border-b bg-primary/10 px-3 py-2 text-sm">
+                {closingNote}
+              </div>
+            )}
             {notice && (
               <div role="alert" className="flex items-start gap-2 border-b bg-destructive/10 px-3 py-2 text-sm text-destructive">
                 <span className="flex-1">{notice}</span>

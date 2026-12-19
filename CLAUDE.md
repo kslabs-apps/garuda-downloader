@@ -81,7 +81,7 @@ npm run selftest -- <program>    # the built-in self-test of a DEV build (specs/
 
 ## Constraints
 - Free: no ads, no analytics, no crash-reporting SDKs.
-- Network access is used only for the downloads the user starts, with one exception: the daily app update check (on by default, a switch in Settings turns it off; `specs/ui.md`, "App updates").
+- Network access is used only for the downloads the user starts, and for app updates: when the user presses Check for updates, or at most once every 3 days after they turned the automatic check on (off by default; `specs/ui.md`, "App updates").
 - No links to other KS apps. If one is added, record the contract in the suite README (Cross-Repository Relationships).
 
 ## graphify

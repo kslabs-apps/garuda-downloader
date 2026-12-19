@@ -236,7 +236,7 @@ Every interface string of Garuda Downloader in English and Hindi, for the owner'
 | `common.appUpdate.current` | This is version {version}. | यह वर्ज़न {version} है। |
 | `common.appUpdate.dev` | This copy was built from source, so it has no version number. | यह कॉपी सोर्स से बनी है, इसलिए इसका कोई वर्ज़न नंबर नहीं है। |
 | `common.appUpdate.auto` | Check for updates automatically | अपडेट की अपने आप जांच करें |
-| `common.appUpdate.autoHint` | Once a day, the app asks GitHub whether a newer version is out. Nothing else is sent. | दिन में एक बार ऐप GitHub से पूछता है कि कोई नया वर्ज़न आया है या नहीं। इसके अलावा कुछ नहीं भेजा जाता। |
+| `common.appUpdate.autoHint` | At most once every 3 days, when you open the app, it looks up the newest version on the KS Labs site. Nothing else is sent. | हर 3 दिन में ज़्यादा से ज़्यादा एक बार, ऐप खोलने पर, यह KS Labs की साइट पर सबसे नया वर्ज़न देखता है। इसके अलावा कुछ नहीं भेजा जाता। |
 | `common.appUpdate.checkButton` | Check for updates | अपडेट की जांच करें |
 | `common.appUpdate.checking` | Checking… | जांच हो रही है… |
 | `common.appUpdate.upToDate` | You have the newest version ({version}). | आपके पास सबसे नया वर्ज़न है ({version})। |
@@ -263,6 +263,20 @@ Every interface string of Garuda Downloader in English and Hindi, for the owner'
 | `common.appUpdate.downloadFailed` | Could not download the update: {detail}. | अपडेट डाउनलोड नहीं हो पाया: {detail}। |
 | `common.appUpdate.damaged` | The download was damaged (checksum mismatch). Nothing was opened. | डाउनलोड खराब था (चेकसम मेल नहीं खाया)। कुछ भी नहीं खोला गया। |
 | `common.appUpdate.openFailed` | Could not open the installer: {detail}. | इंस्टॉलर खोला नहीं जा सका: {detail}। |
+| `common.appUpdate.title` | Updates | अपडेट |
+| `common.appUpdate.version` | Version {version} | वर्ज़न {version} |
+| `common.appUpdate.upToDateShort` | Up to date | आपके पास सबसे नया वर्ज़न है |
+| `common.appUpdate.availableShort` | Update available (v{version}) | अपडेट उपलब्ध है (v{version}) |
+| `common.appUpdate.couldNotCheck` | Couldn't check | जांच नहीं हो पाई |
+| `common.appUpdate.popupTitle` | Version {version} is available | वर्ज़न {version} उपलब्ध है |
+| `common.appUpdate.whatsNew` | What's new | नया क्या है |
+| `common.appUpdate.releaseNotes` | Release notes | रिलीज़ नोट्स |
+| `common.appUpdate.notNow` | Not now | अभी नहीं |
+| `common.appUpdate.install` | Install | इंस्टॉल करें |
+| `common.appUpdate.progress` | Downloading… {percent}% | डाउनलोड हो रहा है… {percent}% |
+| `common.appUpdate.rolledBack` | Version {version} could not start, so the previous version was kept. | वर्ज़न {version} शुरू नहीं हो पाया, इसलिए पिछला वर्ज़न रखा गया। |
+| `common.appUpdate.dismiss` | OK | ठीक है |
+| `common.appUpdate.storeHint` | Opens the KS Labs store in your browser. This app itself never goes online. | आपके ब्राउज़र में KS Labs स्टोर खोलता है। यह ऐप खुद कभी ऑनलाइन नहीं जाता। |
 | `common.items` | one: {count} item · other: {count} items | one: {count} आइटम · other: {count} आइटम |
 
 ## App (`src/locales`)
@@ -525,10 +539,11 @@ Every interface string of Garuda Downloader in English and Hindi, for the owner'
 | `update.unpack` | Could not unpack the update. | अपडेट खोला नहीं जा सका। |
 | `appUpdate.hash` | Could not check the download. | डाउनलोड की जांच नहीं हो पाई। |
 | `appUpdate.devBuild` | Checked just now: DEV builds don't look for production versions. Install the next DEV build by hand. | अभी जांचा: DEV बिल्ड प्रोडक्शन वर्ज़न नहीं खोजते। अगला DEV बिल्ड खुद इंस्टॉल करें। |
+| `appUpdate.downloadsRunning` | Downloads that cannot be continued later are running, so nothing was installed. Try again when they have finished. | ऐसे डाउनलोड चल रहे हैं जिन्हें बाद में जारी नहीं रखा जा सकता, इसलिए कुछ इंस्टॉल नहीं किया गया। उनके पूरे होने पर फिर कोशिश करें। |
 | `notice.title` | Before you start | शुरू करने से पहले |
 | `notice.rights` | Download only what you have the right to download. You are responsible for what you download and how you use it. | सिर्फ़ वही डाउनलोड करें जिसे डाउनलोड करने का आपको हक़ है। आप क्या डाउनलोड करते हैं और उसका इस्तेमाल कैसे करते हैं, इसकी ज़िम्मेदारी आपकी है। |
 | `notice.drm` | Garuda Downloader does not remove or get around copy protection (DRM). Paid streaming services and videos that need a sign-in are not supported. | Garuda Downloader कॉपी प्रोटेक्शन (DRM) को न हटाता है, न उससे बचने का रास्ता निकालता है। पेड स्ट्रीमिंग सेवाएं और लॉगिन वाले वीडियो सपोर्ट नहीं होते। |
-| `notice.free` | The app is free, with no ads and no tracking. It uses the network only for the downloads you start, and once a day to check for a new version of the app (you can turn this off in Settings). | यह ऐप मुफ़्त है, इसमें न विज्ञापन हैं, न ट्रैकिंग। यह नेटवर्क का इस्तेमाल सिर्फ़ उन्हीं डाउनलोड के लिए करता है जो आप शुरू करते हैं, और दिन में एक बार ऐप का नया वर्ज़न देखने के लिए (इसे सेटिंग्स में बंद कर सकते हैं)। |
+| `notice.free` | The app is free, with no ads and no tracking. It uses the network only for the downloads you start and when you press Check for updates. Automatic update checks are off until you turn them on in Settings. | यह ऐप मुफ़्त है, इसमें न विज्ञापन हैं, न ट्रैकिंग। यह नेटवर्क का इस्तेमाल सिर्फ़ उन्हीं डाउनलोड के लिए करता है जो आप शुरू करते हैं, और जब आप "अपडेट की जांच करें" दबाते हैं। अपडेट की अपने आप जांच तब तक बंद रहती है जब तक आप उसे सेटिंग्स में चालू न करें। |
 | `notice.accept` | I understand | समझ लिया |
 | `menu.about` | About Garuda Downloader | Garuda Downloader के बारे में |
 | `menu.services` | Services | सर्विसेज़ |

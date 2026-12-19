@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use reqwest::header::{CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderMap, LAST_MODIFIED, RANGE};
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderMap, IF_NONE_MATCH, LAST_MODIFIED, RANGE};
 
 use ks_utility::content_disposition::{content_disposition_filename, percent_decode};
 use ks_utility::file_name::sanitize_file_name;
@@ -127,10 +127,41 @@ pub async fn fetch_text(url: &str, max: usize) -> Result<String, EngineError> {
 async fn fetch_bytes(url: &str, max: usize) -> Result<Vec<u8>, EngineError> {
     let url = parse_url(url)?;
     let client = client(&url)?;
-    let mut resp = get(&client, &url).send().await?;
+    let resp = get(&client, &url).send().await?;
     if !resp.status().is_success() {
         return Err(EngineError::HttpStatus(resp.status().as_u16()));
     }
+    read_body(resp, max).await
+}
+
+/// What [`fetch_text_if_changed`] got.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fetched {
+    /// `304`: the resource is still the one `etag` was given for.
+    NotModified,
+    Text { body: String, etag: Option<String> },
+}
+
+/// [`fetch_text`] that asks only for a change since `etag` (`If-None-Match`).
+pub async fn fetch_text_if_changed(url: &str, max: usize, etag: Option<&str>) -> Result<Fetched, EngineError> {
+    let url = parse_url(url)?;
+    let client = client(&url)?;
+    let mut request = get(&client, &url);
+    if let Some(etag) = etag {
+        request = request.header(IF_NONE_MATCH, etag);
+    }
+    let resp = request.send().await?;
+    match resp.status() {
+        StatusCode::NOT_MODIFIED if etag.is_some() => return Ok(Fetched::NotModified),
+        StatusCode::OK => {}
+        s => return Err(EngineError::HttpStatus(s.as_u16())),
+    }
+    let etag = resp.headers().get(ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let body = String::from_utf8(read_body(resp, max).await?).map_err(|_| EngineError::Network("the reply is not text".into()))?;
+    Ok(Fetched::Text { body, etag })
+}
+
+async fn read_body(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, EngineError> {
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await? {
         if body.len() + chunk.len() > max {

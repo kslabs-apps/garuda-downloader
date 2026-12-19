@@ -43,9 +43,6 @@ pub struct Settings {
     /// Add download fills in a web link from the clipboard. Off: the clipboard is never
     /// read.
     pub clipboard_prefill: bool,
-    /// Asks GitHub once a day whether a newer version of the app exists (src/appupdate.rs).
-    /// Off: the app checks only when the user clicks "Check for updates".
-    pub update_check: bool,
     /// While downloads run, the computer does not go to idle sleep (src/os.rs). Off: the
     /// system's own sleep settings apply.
     pub keep_awake: bool,
@@ -91,7 +88,6 @@ impl Default for Settings {
             theme: "system".into(),
             notice_seen: false,
             clipboard_prefill: true,
-            update_check: true,
             keep_awake: true,
             notify: true,
         }
@@ -188,7 +184,6 @@ mod tests {
             theme: "neon".into(),
             notice_seen: true,
             clipboard_prefill: false,
-            update_check: false,
             keep_awake: false,
             notify: false,
         }
@@ -204,7 +199,6 @@ mod tests {
         assert_eq!((partial.settings.per_download, partial.settings.language.as_str()), (engine::DEFAULT_CONNECTIONS, "system"));
         assert!(partial.settings.clipboard_prefill, "pre-fill is on for settings saved before the switch existed");
         assert!(!partial.settings.notice_seen);
-        assert!(partial.settings.update_check, "the daily update check is on for settings saved before the switch existed");
         assert!(partial.settings.keep_awake, "keeping the computer awake is on for settings saved before the switch existed");
         assert!(partial.settings.notify, "notifications are on for settings saved before the switch existed");
     }

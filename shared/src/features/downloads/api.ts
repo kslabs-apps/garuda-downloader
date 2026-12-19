@@ -1,4 +1,4 @@
-import type { InstallResult } from "@/features/update/installResult";
+import type { UpdatesState } from "ks-utility";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isMsg, msgText, t } from "@/lib/i18n";
@@ -24,22 +24,11 @@ export interface Settings {
   noticeSeen: boolean;
   /** Add download fills in a link from the clipboard (on by default). */
   clipboardPrefill: boolean;
-  /** Asks GitHub once a day whether a newer version of the app exists (on by default). */
-  updateCheck: boolean;
   /** The computer does not go to idle sleep while downloads run (on by default). */
   keepAwake: boolean;
   /** A notification when a download finishes or fails while the window is not in front. */
   notify: boolean;
 }
-
-/** A newer release with an installer for this system (Rust's `appupdate::Available`). */
-export interface AppUpdate {
-  version: string;
-  file: string;
-  size: number;
-}
-
-export type UpdateCheck = { result: "upToDate"; version: string } | { result: "available"; update: AppUpdate };
 
 /** A leftover download file or temp folder found by the last scan. */
 export interface LeftoverItem {
@@ -96,15 +85,23 @@ export const api = {
   openHelp: () => invoke<void>("open_help"),
   /** A system notification; nothing when switched off in Settings. */
   notify: (title: string, body: string) => invoke<void>("notify", { title, body }),
-  appVersion: () => invoke<string>("app_version"),
-  updateStatus: () => invoke<AppUpdate | null>("update_status"),
-  checkForUpdate: () => invoke<UpdateCheck>("check_for_update"),
-  /** Downloads the update found, checks it and installs or opens it (see `installResult.ts`). */
-  installUpdate: () => invoke<InstallResult>("install_update"),
+  /** App updates (Rust's appupdate.rs); most answer with the new state. */
+  updateState: () => invoke<UpdatesState>("update_state"),
+  /** The window is drawn; true when the update pop-up should open now. */
+  updateOpened: () => invoke<boolean>("update_opened"),
+  /** The pop-up waits for the next start. */
+  updateLater: () => invoke<void>("update_later"),
+  setUpdateAutomatic: (on: boolean) => invoke<UpdatesState>("set_update_automatic", { on }),
+  checkForUpdate: () => invoke<UpdatesState>("check_for_update"),
+  /** Downloads the update found, checks it and installs or opens it; the app then quits. */
+  installUpdate: () => invoke<UpdatesState>("install_update"),
+  updateNotNow: () => invoke<UpdatesState>("update_not_now"),
+  openUpdateNotes: () => invoke<void>("open_update_notes"),
+  dismissRolledBack: () => invoke<UpdatesState>("dismiss_rolled_back"),
 };
 
-export function onUpdateAvailable(f: (u: AppUpdate) => void): Promise<UnlistenFn> {
-  return listen<AppUpdate>("update:available", (e) => f(e.payload));
+export function onUpdateState(f: (s: UpdatesState) => void): Promise<UnlistenFn> {
+  return listen<UpdatesState>("update:state", (e) => f(e.payload));
 }
 
 export function onChanged(f: (r: DownloadRecord) => void): Promise<UnlistenFn> {

@@ -23,7 +23,7 @@ test("Settings has no radio buttons, pills or browser selects: every choice goes
   // The only check boxes left tick the leftover files to remove (an action's list, not a setting).
   assert.equal((dialog.match(/type="checkbox"/g) ?? []).length, 1);
   assert.match(dialog, /type="checkbox"\s+checked=\{ticked\.has/);
-  for (const id of ["set-language", "set-theme", "set-speed", "set-clipboard", "set-keep-awake", "set-notify", "set-prefer-mp4", "set-update-check"]) {
+  for (const id of ["set-language", "set-theme", "set-speed", "set-clipboard", "set-keep-awake", "set-notify", "set-prefer-mp4"]) {
     assert.ok(dialog.includes(`id="${id}"`), id);
   }
 });

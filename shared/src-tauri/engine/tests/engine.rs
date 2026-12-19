@@ -1065,3 +1065,39 @@ async fn a_small_fetch_has_an_overall_time_limit_and_a_size_limit() {
     assert_eq!(client.get(&ok, 1024).await.unwrap(), b"hello");
     assert!(matches!(client.get(&ok, 4).await, Err(EngineError::TooMuchData)));
 }
+
+/// One answer from a plain HTTP server, and the request it got.
+async fn one_answer(answer: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/updates.json", listener.local_addr().unwrap());
+    let seen = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        stream.write_all(answer.as_bytes()).await.unwrap();
+        String::from_utf8(head).unwrap().to_ascii_lowercase()
+    });
+    (url, seen)
+}
+
+#[tokio::test]
+async fn a_small_text_is_fetched_again_only_when_it_changed() {
+    use engine::{Fetched, fetch_text_if_changed};
+    let (url, seen) = one_answer("HTTP/1.1 200 OK\r\nETag: \"one\"\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi").await;
+    let first = fetch_text_if_changed(&url, 100, None).await.unwrap();
+    assert_eq!(first, Fetched::Text { body: "hi".into(), etag: Some("\"one\"".into()) });
+    assert!(!seen.await.unwrap().contains("if-none-match"));
+
+    const UNCHANGED: &str = "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n";
+    let (url, seen) = one_answer(UNCHANGED).await;
+    assert_eq!(fetch_text_if_changed(&url, 100, Some("\"one\"")).await.unwrap(), Fetched::NotModified);
+    assert!(seen.await.unwrap().contains("if-none-match: \"one\"\r\n"));
+    let (url, _seen) = one_answer(UNCHANGED).await;
+    assert!(fetch_text_if_changed(&url, 100, None).await.is_err(), "never unchanged without having asked so");
+
+    let (url, _seen) = one_answer("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello").await;
+    assert!(fetch_text_if_changed(&url, 4, None).await.is_err(), "a reply over the limit is refused");
+}

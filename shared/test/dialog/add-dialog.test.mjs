@@ -18,11 +18,11 @@ const skip = !CHROME && !process.env.CI && "no Chrome here (set CHROME)";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const STAND_IN = `
-  const settings = { maxActive: 3, totalConnections: 64, perDownload: 8, speedLimit: null, folders: {}, preferMp4: false, language: "en", noticeSeen: true, clipboardPrefill: false, updateCheck: false, keepAwake: false, notify: false };
+  const settings = { maxActive: 3, totalConnections: 64, perDownload: 8, speedLimit: null, folders: {}, preferMp4: false, language: "en", noticeSeen: true, clipboardPrefill: false, keepAwake: false, notify: false };
   window.__calls = [];
   let request = { url: "https://www.youtube.com/watch?v=x", height: 720 };
   const rows = location.search === "?list" ? [1, 2].map((i) => ({ id: i, kind: "file", url: "https://example.com/a-fairly-long-file-name-number-" + i + ".zip", name: "a-fairly-long-file-name-number-" + i + ".zip", path: "/x/a" + i, category: "other", status: i === 1 ? "downloading" : "finished", size: 5000000, received: 2000000, resumable: true, error: null, errorCode: null, addedAt: 1790000000000, speed: 1000, queue: null, stalled: false, merging: false })) : [];
-  const answers = { list_downloads: rows, list_queues: [], get_settings: settings, default_folder: "/Users/x/Downloads", category_folder: null, app_version: "0.5.0", update_status: null, active_downloads: { running: 0, notResumable: 0 },
+  const answers = { list_downloads: rows, list_queues: [], get_settings: settings, default_folder: "/Users/x/Downloads", category_folder: null, update_state: { version: "0.5.0", automatic: false, status: "idle", update: null, progress: null, message: null, rolledBack: null }, update_opened: false, active_downloads: { running: 0, notResumable: 0 },
     probe_url: { kind: "video", name: "A clip.mkv", size: 900, resumable: true, category: "video", bestHeight: 1080, qualities: [{ height: 1080, width: 1920, size: 900 }, { height: 720, width: 1280, size: 500 }] } };
   if (location.search === "?playlist") answers.probe_url = { kind: "video", name: "", size: null, resumable: true, category: "video", bestHeight: null, qualities: [], playlist: { title: "Two", entries: [1, 2].map((i) => ({ index: i, url: "https://www.youtube.com/watch?v=" + i, title: "Item " + i, duration: 60, unavailable: false, hasThumbnail: false })) } };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
