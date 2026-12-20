@@ -44,6 +44,7 @@ mod selftest {
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager as _, RunEvent, State, Theme, WindowEvent};
@@ -363,11 +364,21 @@ async fn check_for_update(u: Updates<'_>) -> Result<appupdate::View, ()> {
 #[tauri::command]
 async fn install_update(app: AppHandle, u: Updates<'_>, m: Downloads<'_>) -> Result<appupdate::View, ()> {
     if let Some(after) = u.install(|| m.active().not_resumable > 0).await {
-        tokio::time::sleep(after).await;
-        m.quit().await;
-        app.exit(0);
+        end_the_app(after, m.quit(), || app.exit(0)).await;
     }
     Ok(u.view())
+}
+
+/// After the hand-over the app really ends: it stays `after` (macOS: the note is read, Windows: no
+/// time), stops its downloads (which wait 3 s at most) and exits. ks-utility's swap script waits for
+/// that and gives up after two minutes (Karya Code's CD-016). Not the window's job: a window's close
+/// handler or a download cannot hold it, because `exit(0)` is no `ExitRequested` without a code.
+async fn end_the_app(after: Duration, stop_downloads: impl Future<Output = ()>, exit: impl FnOnce()) {
+    if !after.is_zero() {
+        tokio::time::sleep(after).await;
+    }
+    stop_downloads.await;
+    exit();
 }
 
 /// "Not now".
@@ -783,6 +794,51 @@ pub fn run() {
             api.prevent_exit();
         }
     });
+}
+
+#[cfg(test)]
+mod end_tests {
+    use super::end_the_app;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    // Karya Code CD-016: nothing may keep the app from ending after Install.
+    #[tokio::test]
+    async fn after_install_the_app_ends_once_the_downloads_have_stopped_and_the_time_is_over() {
+        let seen = Mutex::new(Vec::new());
+        let start = Instant::now();
+        end_the_app(
+            Duration::from_millis(120),
+            async {
+                seen.lock().unwrap().push(("stopped", start.elapsed()));
+            },
+            || seen.lock().unwrap().push(("exit", start.elapsed())),
+        )
+        .await;
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen.iter().map(|(what, _)| *what).collect::<Vec<_>>(), ["stopped", "exit"], "first the downloads, then the end");
+        assert!(seen[1].1 >= Duration::from_millis(120), "not before the note was read: {:?}", seen[1].1);
+    }
+
+    // Karya Code CD-016: nothing may keep the app from ending after Install.
+    #[tokio::test]
+    async fn on_windows_it_ends_at_once() {
+        let exited = Mutex::new(None);
+        let start = Instant::now();
+        end_the_app(Duration::ZERO, async {}, || *exited.lock().unwrap() = Some(start.elapsed())).await;
+        assert!(exited.into_inner().unwrap().is_some_and(|t| t < Duration::from_millis(100)));
+    }
+
+    // Karya Code CD-016: nothing may keep the app from ending after Install.
+    #[test]
+    fn the_install_command_ends_the_app_through_it_and_the_exit_is_one_nothing_holds_back() {
+        let source = include_str!("lib.rs");
+        let command = &source[source.find("async fn install_update").unwrap()..];
+        let command = &command[..command.find("\n}\n").unwrap()];
+        assert!(command.contains("end_the_app(after, m.quit(), || app.exit(0)).await"), "{command}");
+        // The window's close and Cmd+Q ask first while downloads run; an exit with a code is not asked.
+        assert!(source.contains("RunEvent::ExitRequested { code: None, api, .. }"));
+    }
 }
 
 #[cfg(test)]
