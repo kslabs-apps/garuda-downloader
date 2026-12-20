@@ -4,6 +4,8 @@ All notable changes to Garuda Downloader (formerly KS Download Manager). The lay
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-20
+
 ### Changed
 
 - **Updates you control:** automatic checks are now off until you turn them on in Settings, and run at most once every 3 days. When there is a new version, a window shows what is new and you choose **Install** or **Not now**.
