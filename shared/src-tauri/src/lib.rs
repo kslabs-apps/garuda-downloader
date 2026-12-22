@@ -671,18 +671,38 @@ pub fn run() {
                 // Failures the user has seen: those before the window last had the focus.
                 let mut seen = 0;
                 loop {
-                    ticker.tick().await;
+                    let notified = manager.running_notify().notified();
                     let totals = manager.tick();
                     // No idle sleep while downloads run, unless switched off in Settings.
                     os::set_keep_awake(totals.running > 0 && manager.settings().keep_awake);
-                    if handle.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false)) {
+                    let mut unread_failures = cfg!(windows) && totals.failures > seen;
+                    if (totals.running > 0 || unread_failures)
+                        && handle.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false))
+                    {
                         seen = totals.failures;
+                        unread_failures = false;
                     }
                     // The red and yellow states are the taskbar's (Windows); the Dock shows plain progress.
-                    let now = (totals.running, bar(&totals, cfg!(windows) && totals.failures > seen, cfg!(windows)));
+                    let now = (totals.running, bar(&totals, unread_failures, cfg!(windows)));
                     if shown != Some(now) {
                         show_progress(&handle, now.0, now.1);
                         shown = Some(now);
+                    }
+                    if totals.running == 0 {
+                        if unread_failures {
+                            // Keep checking focus on Windows until the failure bar is cleared,
+                            // while waking immediately if a new download starts.
+                            tokio::select! {
+                                _ = notified => {}
+                                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+                            }
+                        } else {
+                            // Idle: sleep until a download starts instead of polling at 4 Hz.
+                            notified.await;
+                        }
+                        ticker.reset();
+                    } else {
+                        ticker.tick().await;
                     }
                 }
             });

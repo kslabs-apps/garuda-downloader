@@ -343,6 +343,8 @@ pub struct Manager {
     restored: AtomicBool,
     /// Wakes [`Manager::wait_restored`] when `restored` is set.
     restored_notify: tokio::sync::Notify,
+    /// Wakes the progress ticker when a download starts, finishes, or fails so it can sleep when idle.
+    running_notify: tokio::sync::Notify,
     /// Downloads that failed since the app started ([`Totals::failures`]).
     failures: std::sync::atomic::AtomicU64,
 }
@@ -515,6 +517,7 @@ impl Manager {
             thumbnail_slots: tokio::sync::Semaphore::new(THUMBNAILS_AT_ONCE),
             restored: AtomicBool::new(false),
             restored_notify: tokio::sync::Notify::new(),
+            running_notify: tokio::sync::Notify::new(),
         })
     }
 
@@ -1370,6 +1373,7 @@ impl Manager {
             self.save(&inner);
             (cancel, progress, record)
         };
+        self.running_notify.notify_one();
         self.events.changed(&record);
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -1621,6 +1625,7 @@ impl Manager {
             let stop = run.as_ref().and_then(|r| r.stop);
             (stop, run.and_then(|r| r.deleted), inner.records.iter().find(|r| r.id == id).cloned())
         };
+        self.running_notify.notify_one();
         if let Some(deleted) = deleted {
             // Deleted while running: the entry is gone. A finished file stays; what is left
             // of an unfinished one goes (only if it is this download's own partial file).
@@ -1673,6 +1678,7 @@ impl Manager {
         let r = r.clone();
         if r.status == Status::Failed {
             self.failures.fetch_add(1, Ordering::Relaxed);
+            self.running_notify.notify_one();
         }
         self.save(&inner);
         drop(inner);
@@ -1961,6 +1967,11 @@ impl Manager {
             Tick { id, size: Some(bytes), received: bytes, speed: 0.0, connections: Vec::new(), merging: false, stalled: false }
         };
         self.events.progress(&[tick]);
+    }
+
+    /// Notified whenever a download starts, finishes, or fails, letting the ticker sleep while idle.
+    pub fn running_notify(&self) -> &tokio::sync::Notify {
+        &self.running_notify
     }
 
     /// Reads every running download's progress and sends one batched event.
