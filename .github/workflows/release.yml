@@ -135,10 +135,10 @@ jobs:
 
   mac:
     needs: check
-    if: contains(fromJSON('["all","mac"]'), needs.check.outputs.platform)
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && contains(fromJSON('["all","mac"]'), needs.check.outputs.platform)
     environment: ${{ needs.check.outputs.rehearsal != 'true' && 'production' || '' }}
     # Apple silicon only (the suite's release cycle, "macOS: Apple Silicon only").
-    runs-on: macos-15
+    runs-on: ${{ vars.KS_RELEASE_RUNNERS == 'self-hosted' && fromJSON('["self-hosted","macOS","ARM64"]') || (vars.KS_MAC_RUNNER || 'macos-15') }}
     permissions:
       contents: read
     outputs:
@@ -423,8 +423,8 @@ jobs:
   # The Windows installer: per-user NSIS, not code-signed (docs/release-plan.md, 3.2).
   windows:
     needs: [check, approve, ffmpeg-windows]
-    if: ${{ !cancelled() && needs.approve.result == 'success' && contains(fromJSON('["all","windows"]'), needs.check.outputs.platform) }}
-    runs-on: windows-2025
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.approve.result == 'success' && contains(fromJSON('["all","windows"]'), needs.check.outputs.platform) }}
+    runs-on: ${{ vars.KS_RELEASE_RUNNERS == 'self-hosted' && fromJSON('["self-hosted","Windows","X64"]') || (vars.KS_WINDOWS_RUNNER || 'windows-2025') }}
     permissions:
       contents: read
     outputs:
