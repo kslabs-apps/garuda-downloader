@@ -17,7 +17,7 @@ permissions: {}
 jobs:
   bump:
     permissions: { contents: write, issues: write }
-    uses: kslabs-apps/ks-utility/.github/workflows/ks-utility-bump.yml@release
+    uses: kslabs-apps/ks-core/.github/workflows/ks-utility-bump.yml@release
     with:
       kind: tauri
       # macOS: the Rust tests use the macOS code (desktop/mac) and the Unix socket.

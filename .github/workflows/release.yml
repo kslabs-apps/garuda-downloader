@@ -55,7 +55,7 @@ concurrency:
 
 jobs:
   check:
-    uses: kslabs-apps/ks-utility/.github/workflows/tauri-app-release-check.yml@release
+    uses: kslabs-apps/ks-core/.github/workflows/tauri-app-release-check.yml@release
     permissions:
       contents: read
       actions: read # ks-utility's check looks up CI runs of the commit (DEV builds)
@@ -70,7 +70,7 @@ jobs:
   approve:
     needs: check
     permissions: { contents: read }
-    uses: kslabs-apps/ks-utility/.github/workflows/tauri-app-release-approve.yml@release
+    uses: kslabs-apps/ks-core/.github/workflows/tauri-app-release-approve.yml@release
     with:
       variant: ${{ needs.check.outputs.variant }}
       platform: ${{ needs.check.outputs.platform }}
@@ -198,7 +198,7 @@ jobs:
       # Cargo registry and target folder in a DEV build only (a release compiles from the pinned
       # sources): ks-utility's shared action.
       - name: Cargo caches (DEV)
-        uses: kslabs-apps/ks-utility/.github/actions/tauri-dev-cache@release
+        uses: kslabs-apps/ks-core/.github/actions/tauri-dev-cache@release
         with:
           variant: ${{ needs.check.outputs.variant }}
           workspaces: shared/src-tauri -> target
@@ -322,7 +322,7 @@ jobs:
       # release, install, start, uninstall); the publish job then needs no second runner for them.
       - name: Verify the disk image
         id: verify
-        uses: kslabs-apps/ks-utility/.github/actions/verify-installer@release
+        uses: kslabs-apps/ks-core/.github/actions/verify-installer@release
         with:
           file: shared/release/${{ env.KSDM_DMG }}
           tag: ${{ needs.check.outputs.tag }}
@@ -465,7 +465,7 @@ jobs:
           echo "CARGO_PROFILE_RELEASE_LTO=off" >> "$GITHUB_ENV"
           echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
       - name: Cargo caches (DEV)
-        uses: kslabs-apps/ks-utility/.github/actions/tauri-dev-cache@release
+        uses: kslabs-apps/ks-core/.github/actions/tauri-dev-cache@release
         with:
           variant: ${{ needs.check.outputs.variant }}
           workspaces: shared/src-tauri -> target
@@ -518,7 +518,7 @@ jobs:
       # release, install, start, uninstall); the publish job then needs no second runner for them.
       - name: Verify the installer
         id: verify
-        uses: kslabs-apps/ks-utility/.github/actions/verify-installer@release
+        uses: kslabs-apps/ks-core/.github/actions/verify-installer@release
         with:
           file: shared/release/${{ env.KSDM_SETUP }}
           tag: ${{ needs.check.outputs.tag }}
@@ -531,7 +531,7 @@ jobs:
   publish:
     needs: [check, approve, plan, ffmpeg-source, mac, extension, ffmpeg-windows, windows]
     if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
-    uses: kslabs-apps/ks-utility/.github/workflows/tauri-app-release-publish.yml@release
+    uses: kslabs-apps/ks-core/.github/workflows/tauri-app-release-publish.yml@release
     permissions:
       contents: write
       id-token: write
