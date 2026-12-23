@@ -38,7 +38,7 @@ test("a release builds once, runs no self-test on GitHub and proves the released
   const [mac, windows] = wf.split("\n  mac:\n")[1].split("\n  publish:\n")[0].split("\n  windows:\n");
   for (const [name, job] of [["mac", mac], ["windows", windows]]) {
     assert.match(job, /verified: \$\{\{ steps\.verify\.outputs\.verified \}\}/, name);
-    assert.match(job, /uses: kslabs-apps\/ks-utility\/\.github\/actions\/verify-installer@release/, name);
+    assert.match(job, /uses: kslabs-apps\/ks-core\/\.github\/actions\/verify-installer@release/, name);
     assert.match(job, /renamed-from: "KS Download Manager"/, name);
     assert.match(job, /check-no-selftest\.mjs dist /, name);
     assert.match(job, /No self-test in the production app\n\s+if: needs\.check\.outputs\.variant != 'dev'/, name);
