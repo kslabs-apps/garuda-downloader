@@ -26,12 +26,24 @@ function makeSandbox() {
   return { root, localAppData, appData, programFiles, marker, fakeSetup };
 }
 
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function toPosixLike(p) {
+  if (process.platform === "win32") {
+    const cyg = spawnSync("cygpath", ["-u", p], { encoding: "utf8" });
+    if (cyg.status === 0 && cyg.stdout.trim()) return cyg.stdout.trim();
+  }
+  return p;
+}
+
 test("refuses when an existing install directory is present in LOCALAPPDATA", () => {
   const sb = makeSandbox();
   try {
     const conflict = path.join(sb.localAppData, tauriConf.productName);
     fs.mkdirSync(conflict, { recursive: true });
-    const res = spawnSync("sh", [script, sb.fakeSetup], {
+    const res = spawnSync("bash", [script, sb.fakeSetup], {
       env: {
         ...process.env,
         LOCALAPPDATA: sb.localAppData,
@@ -41,7 +53,7 @@ test("refuses when an existing install directory is present in LOCALAPPDATA", ()
       encoding: "utf8",
     });
     assert.notEqual(res.status, 0);
-    assert.match(res.stderr, new RegExp(conflict.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(res.stderr, new RegExp(escapeRe(toPosixLike(conflict))));
     assert.equal(fs.existsSync(sb.marker), false, "installer must not run");
   } finally {
     fs.rmSync(sb.root, { recursive: true, force: true });
@@ -53,7 +65,7 @@ test("refuses when an existing app data directory is present in APPDATA", () => 
   try {
     const conflict = path.join(sb.appData, tauriConf.identifier);
     fs.mkdirSync(conflict, { recursive: true });
-    const res = spawnSync("sh", [script, sb.fakeSetup], {
+    const res = spawnSync("bash", [script, sb.fakeSetup], {
       env: {
         ...process.env,
         LOCALAPPDATA: sb.localAppData,
@@ -63,7 +75,7 @@ test("refuses when an existing app data directory is present in APPDATA", () => 
       encoding: "utf8",
     });
     assert.notEqual(res.status, 0);
-    assert.match(res.stderr, new RegExp(conflict.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(res.stderr, new RegExp(escapeRe(toPosixLike(conflict))));
     assert.equal(fs.existsSync(sb.marker), false, "installer must not run");
   } finally {
     fs.rmSync(sb.root, { recursive: true, force: true });
