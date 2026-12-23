@@ -16,9 +16,51 @@ else
 fi
 KEY="HKCU\Software\Google\Chrome\NativeMessagingHosts\\$ID"
 EDGE_KEY="HKCU\Software\Microsoft\Edge\NativeMessagingHosts\\$ID"
-LAD=$(cygpath -u "$LOCALAPPDATA")
+to_posix_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -u "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+fail() { echo "::error::$*" >&2; exit 1; }
+
+LAD=$(to_posix_path "${LOCALAPPDATA:?LOCALAPPDATA is not set}")
+AD=$([ -n "${APPDATA:-}" ] && to_posix_path "$APPDATA" || printf '')
+PF=$([ -n "${PROGRAMFILES:-}" ] && to_posix_path "$PROGRAMFILES" || printf '')
 DIR="$LAD/$NAME"
-fail() { echo "::error::$*"; exit 1; }
+
+# Pre-install guard: refuse to touch an existing installation or user app data.
+check_conflict_path() {
+  path="$1"
+  label="$2"
+  if [ -e "$path" ]; then
+    fail "refusing to run installer test: existing $label found at $path"
+  fi
+}
+
+check_conflict_path "$DIR" "install directory"
+[ -n "$PF" ] && check_conflict_path "$PF/$NAME" "install directory"
+check_conflict_path "$LAD/$ID" "app data directory"
+if [ -n "$AD" ]; then
+  check_conflict_path "$AD/$ID" "app data directory"
+  check_conflict_path "$AD/$NAME" "app data directory"
+fi
+
+if command -v reg >/dev/null 2>&1; then
+  for uk in \
+    "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\\$NAME" \
+    "HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\\$NAME" \
+    "HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\\$NAME" \
+    "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\\$ID" \
+    "HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\\$ID" \
+    "HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\\$ID"; do
+    if reg query "$uk" >/dev/null 2>&1; then
+      fail "refusing to run installer test: existing Uninstall registry entry found at $uk"
+    fi
+  done
+fi
 
 # The app registers with a browser only once that browser's own folder exists.
 mkdir -p "$LAD/Google/Chrome" "$LAD/Microsoft/Edge"
