@@ -140,7 +140,7 @@ test("release callers use @release, production environment, verify-installer, ve
   const rel = readFileSync(join(root, "../.github/workflows/release.yml"), "utf8");
   const bump = readFileSync(join(root, "../.github/workflows/ks-utility-bump.yml"), "utf8");
   for (const text of [rel, bump]) {
-    const refs = [...text.matchAll(/kslabs-apps\/ks-utility\/\.github\/(?:workflows|actions)\/[^\s]+@([^\s]+)/g)].map((m) => m[1]);
+    const refs = [...text.matchAll(/kslabs-apps\/ks-core\/\.github\/(?:workflows|actions)\/[^\s]+@([^\s]+)/g)].map((m) => m[1]);
     assert.ok(refs.length > 0);
     assert.ok(refs.every((r) => r === "release"), `expected @release only, got ${refs.join(", ")}`);
   }
