@@ -472,12 +472,18 @@ impl Ctx {
     }
 }
 
+/// How a worker finished: normally, or retired after the server asked for fewer connections.
+enum WorkerExit {
+    Done,
+    RetiredOnBackpressure,
+}
+
 async fn run_workers(ctx: &Arc<Ctx>, host: &str, start: usize, cancel: &CancelToken, every: Duration) -> Result<(), EngineError> {
     // Stops the other connections as soon as one fails for good.
     let abort = CancelToken::new();
     let mut tasks = JoinSet::new();
     let mut live = vec![false; ctx.counters.len()];
-    let spawn = |id: usize, permit: Option<Permit>, tasks: &mut JoinSet<(usize, Result<(), EngineError>)>, live: &mut [bool]| {
+    let spawn = |id: usize, permit: Option<Permit>, tasks: &mut JoinSet<(usize, Result<WorkerExit, EngineError>)>, live: &mut [bool]| {
         ctx.table().join();
         live[id] = true;
         let (ctx, cancel, abort) = (ctx.clone(), cancel.clone(), abort.clone());
@@ -533,8 +539,15 @@ async fn run_workers(ctx: &Arc<Ctx>, host: &str, start: usize, cancel: &CancelTo
                 None => break,
                 Some(Ok((id, r))) => {
                     live[id] = false;
-                    if let Err(e) = r {
-                        fail(e, &mut failure);
+                    match r {
+                        Ok(WorkerExit::Done) => {}
+                        Ok(WorkerExit::RetiredOnBackpressure) => {
+                            if let Some(g) = grow.as_mut() {
+                                let running = live.iter().filter(|l| **l).count();
+                                g.note_backpressure(Instant::now(), running);
+                            }
+                        }
+                        Err(e) => fail(e, &mut failure),
                     }
                 }
                 Some(Err(e)) => fail(EngineError::Internal(e.to_string()), &mut failure),
@@ -612,6 +625,19 @@ impl Grow {
         }
     }
 
+    /// Records trouble: what runs now is what works, and additions pause until `calm` passes.
+    fn note_backpressure(&mut self, now: Instant, running: usize) {
+        self.good = self.good.min(running).max(1);
+        if self.added_at.is_some_and(|t| now.duration_since(t) <= self.calm) {
+            self.strikes = (self.strikes + 1).min(3); // the addition probably caused it
+        }
+        self.quiet_since = now;
+        self.speed_at_add = None;
+        self.added_at = None;
+        self.trying = None;
+        self.plateau = false;
+    }
+
     /// Called every tick: should one more connection start now?
     fn wants_another(&mut self, now: Instant, received: u64, running: usize, trouble: bool) -> bool {
         let secs = now.duration_since(self.last.0).as_secs_f64().max(0.001);
@@ -619,15 +645,7 @@ impl Grow {
         self.last = (now, received);
         if trouble {
             // Fewer connections, or the network had a problem: what runs now is what works.
-            self.good = self.good.min(running).max(1);
-            if self.added_at.is_some_and(|t| now.duration_since(t) <= self.calm) {
-                self.strikes = (self.strikes + 1).min(3); // the addition probably caused it
-            }
-            self.quiet_since = now;
-            self.speed_at_add = None;
-            self.added_at = None;
-            self.trying = None;
-            self.plateau = false;
+            self.note_backpressure(now, running);
             return false;
         }
         if let Some(n) = self.trying.take() {
@@ -741,7 +759,7 @@ async fn stopped(cancel: &CancelToken, abort: &CancelToken) {
 /// One connection: fetch a range, retrying it on its own, then take the next one.
 /// Stopping is cooperative: the worker first writes out what it has buffered, so a pause
 /// keeps every byte that arrived.
-async fn worker(ctx: &Ctx, id: usize, cancel: &CancelToken, abort: &CancelToken) -> Result<(), EngineError> {
+async fn worker(ctx: &Ctx, id: usize, cancel: &CancelToken, abort: &CancelToken) -> Result<WorkerExit, EngineError> {
     let client = client(&ctx.url)?; // its own pool, so its own TCP connection, reused range to range
     let mut file = OpenOptions::new().write(true).open(&ctx.destination).await?;
     let mut buf = WriteBuf { start: 0, data: Vec::with_capacity(WRITE_BUFFER), since: Instant::now() };
@@ -770,7 +788,7 @@ async fn worker(ctx: &Ctx, id: usize, cancel: &CancelToken, abort: &CancelToken)
                         && matches!(error, EngineError::HttpStatus(429 | 503))
                         && ctx.table().retire(id, Instant::now())
                     {
-                        return Ok(());
+                        return Ok(WorkerExit::RetiredOnBackpressure);
                     }
                     (error, after)
                 }
@@ -782,7 +800,11 @@ async fn worker(ctx: &Ctx, id: usize, cancel: &CancelToken, abort: &CancelToken)
                 // Out of retries. While other connections are still working (the server
                 // may just accept fewer connections than we opened), retire this one and
                 // let them take its range; only the last one to give up fails the download.
-                return if ctx.table().retire(id, Instant::now()) { Ok(()) } else { Err(error) };
+                return if ctx.table().retire(id, Instant::now()) {
+                    Ok(if is_trouble(&error) { WorkerExit::RetiredOnBackpressure } else { WorkerExit::Done })
+                } else {
+                    Err(error)
+                };
             };
             tokio::select! {
                 biased;
@@ -791,7 +813,7 @@ async fn worker(ctx: &Ctx, id: usize, cancel: &CancelToken, abort: &CancelToken)
             }
         }
     }
-    Ok(())
+    Ok(WorkerExit::Done)
 }
 
 async fn fetch(
@@ -1020,5 +1042,54 @@ mod tests {
             let (min, max) = (segs.iter().map(Segment::len).min(), segs.iter().map(Segment::len).max());
             assert!(max.unwrap() - min.unwrap() <= 1);
         }
+    }
+
+    fn test_adaptive() -> Adaptive {
+        Adaptive {
+            initial: 4,
+            hosts: crate::HostLimits::default(),
+            tick: Duration::from_millis(100),
+            calm: Duration::from_millis(300),
+        }
+    }
+
+    #[test]
+    fn note_backpressure_lowers_good_immediately_and_resets_state() {
+        let a = test_adaptive();
+        let mut g = Grow::new(&a, 4);
+        let t0 = g.quiet_since;
+        g.added(5);
+        g.speed_at_add = Some(100.0);
+        g.plateau = true;
+
+        let t1 = t0 + Duration::from_millis(50);
+        g.note_backpressure(t1, 3);
+
+        assert_eq!(g.good, 3);
+        assert_eq!(g.strikes, 1);
+        assert_eq!(g.quiet_since, t1);
+        assert!(g.speed_at_add.is_none());
+        assert!(g.added_at.is_none());
+        assert!(g.trying.is_none());
+        assert!(!g.plateau);
+    }
+
+    #[test]
+    fn note_backpressure_prevents_immediate_regrowth_before_calm() {
+        let a = test_adaptive();
+        let mut g = Grow::new(&a, 4);
+        let t1 = g.quiet_since + Duration::from_millis(50);
+        g.note_backpressure(t1, 3);
+
+        // Before calm elapses, wants_another must not grow back above 3.
+        assert!(!g.wants_another(t1 + Duration::from_millis(100), 1024, 3, false));
+        assert_eq!(g.good, 3);
+
+        // Calling note_backpressure with a higher running count after an already lowered
+        // good count does not raise good; calling again without a recent add does not double-bump strikes.
+        let t2 = t1 + Duration::from_millis(120);
+        g.note_backpressure(t2, 4);
+        assert_eq!(g.good, 3);
+        assert_eq!(g.strikes, 0);
     }
 }
