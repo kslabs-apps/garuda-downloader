@@ -609,12 +609,27 @@ async fn a_server_that_stops_answering_stalls_the_download_which_resumes_later()
     let server = start(ServerOptions { rate: Some(256 * 1024), ..ServerOptions::new(size) }).await;
     let out = TempFile::new();
     let progress = Progress::new();
-    let stall = Duration::from_millis(600);
+    // Generous enough that startup I/O (probe, pre-allocation, initial checkpoint) under
+    // parallel test load does not trip the watchdog before data arrives, yet still well
+    // below the 25 s read timeout.
+    let stall = Duration::from_millis(1500);
     let options = DownloadOptions { progress: progress.clone(), stall_timeout: stall, ..opts(4) };
     let (url, path) = (server.url.clone(), out.0.clone());
     let task = tokio::spawn(async move { download(&url, &path, options).await });
 
-    wait_for(&progress, size / 4).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while progress.snapshot().received < size / 4 {
+        if task.is_finished() {
+            let r = task.await.expect("no panic");
+            panic!(
+                "download finished before reaching {} bytes (got {} bytes): {r:?}",
+                size / 4,
+                progress.snapshot().received
+            );
+        }
+        assert!(Instant::now() < deadline, "download did not reach {} bytes", size / 4);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     server.go_silent(true);
     let silent_at = Instant::now();
     let r = tokio::time::timeout(Duration::from_secs(10), task).await.expect("gives up").expect("no panic");
