@@ -279,3 +279,57 @@ jobs:
             echo "**$(grep -E '^unthrottled:' bench.log || echo 'unthrottled: not measured (the run stopped earlier)')**"
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+
+  # Single required status check for branch protection across all CI jobs.
+  # Windows jobs (ffmpeg-windows, check-windows, installer-windows) must succeed on every event.
+  # Manual-only macOS jobs (check, bench) may be skipped on push/pull_request, but must succeed
+  # on workflow_dispatch.
+  ci-pass:
+    if: always()
+    needs: [check, ffmpeg-windows, check-windows, installer-windows, bench]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check all CI job results
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CHECK_RESULT: ${{ needs.check.result }}
+          FFMPEG_WINDOWS_RESULT: ${{ needs.ffmpeg-windows.result }}
+          CHECK_WINDOWS_RESULT: ${{ needs.check-windows.result }}
+          INSTALLER_WINDOWS_RESULT: ${{ needs.installer-windows.result }}
+          BENCH_RESULT: ${{ needs.bench.result }}
+        run: |
+          # ci-pass script: begin
+          set -euo pipefail
+          failed=0
+
+          require_success() {
+            local job="$1"
+            local result="$2"
+            if [ "$result" != "success" ]; then
+              echo "::error::Required job '$job' did not succeed (result: ${result:-empty})"
+              failed=1
+            fi
+          }
+
+          require_manual_mac() {
+            local job="$1"
+            local result="$2"
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              require_success "$job" "$result"
+            elif [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+              echo "::error::Manual-only job '$job' had unexpected result on $EVENT_NAME (result: ${result:-empty})"
+              failed=1
+            fi
+          }
+
+          require_success "ffmpeg-windows" "$FFMPEG_WINDOWS_RESULT"
+          require_success "check-windows" "$CHECK_WINDOWS_RESULT"
+          require_success "installer-windows" "$INSTALLER_WINDOWS_RESULT"
+          require_manual_mac "check" "$CHECK_RESULT"
+          require_manual_mac "bench" "$BENCH_RESULT"
+
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All required CI checks passed (event: ${EVENT_NAME:-unknown})."
+          # ci-pass script: end
