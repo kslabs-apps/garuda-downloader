@@ -31,6 +31,6 @@ Run inside `shared/` (wrap heavy Rust builds with `../../scripts/quiet-build.sh`
 3. **No unmeasured speed claims & no DRM bypass:** Only quote speed-ups measured in `docs/benchmarks.md`; video/playlist downloads use unmodified `yt-dlp` + `ffmpeg` (`specs/video-playlists.md`).
 4. **EN/HI parity & message codes:** All UI strings live in `shared/src/locales/{en,hi}.json` or `common.*`; Rust sends `msg!` codes, never English sentences. Extension cookies/UA/referrer are never saved to disk.
 5. **Pinned `ks-utility` tag & version placeholder:** Keep the exact same `ks-utility` tag in `shared/package.json`, `shared/src-tauri/Cargo.toml`, and `engine/Cargo.toml`. Keep `version = "0.0.0"` in `Cargo.toml`.
-6. **Testing & round limit (D80):** Every bug gets a small, fast test with its fix. A test round, and the whole suite, takes 20 minutes at most.
+6. **Testing & round limit (D80):** Every bug found in real use or testing gets a small, fast test that shows it, then the fix. The test stays in the suite for good. If it can't be automated, add a short check to the device round. A test round, and the whole suite, takes 20 minutes at most.
 
 Never read generated files: `node_modules/`, `dist/`, `shared/src-tauri/target/`, `shared/src-tauri/gen/`, `package-lock.json`, `Cargo.lock`.
