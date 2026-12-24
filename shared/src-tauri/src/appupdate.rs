@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{CancelToken, DownloadOptions, Fetched, Progress};
 use ks_utility::app_update::install::{InstallError, Installation, Trust};
-use ks_utility::app_update::manifest::{self, MANIFEST_URL, ManifestOutcome, Offer};
+use ks_utility::app_update::manifest::{self, MANIFEST_FALLBACK_URL, MANIFEST_URL, ManifestOutcome, Offer};
 use ks_utility::app_update::signature::{self, SUITE_PUBLIC_KEYS};
 use ks_utility::app_update::{self, MANIFEST_MAX_BYTES, Platform, Repo, confirm};
 use ks_utility::atomic::write_atomic;
@@ -68,6 +68,11 @@ pub enum Status {
     UpToDate,
     Available,
     CouldNotCheck,
+    Busy,
+}
+
+fn is_busy_error(e: &str) -> bool {
+    e.split(|c: char| !c.is_ascii_digit()).filter_map(|p| p.parse::<u16>().ok()).any(app_update::is_rate_limited)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -287,7 +292,7 @@ impl<N: Net> Updater<N> {
         let waiting = self.known().filter(|_| saved.show_at_start);
         let found = match waiting {
             Some(_) => true,
-            None => self.due(&saved) && matches!(self.ask_manifest().await, ManifestOutcome::Available(_)),
+            None => self.due(&saved) && matches!(self.ask_manifest().await.0, ManifestOutcome::Available(_)),
         };
         let known = self.known();
         self.show(|v| v.update = known.as_ref().map(News::from));
@@ -314,9 +319,11 @@ impl<N: Net> Updater<N> {
             v.status = Status::Checking;
             v.message = None;
         });
-        let mut outcome = self.ask_manifest().await;
+        let (mut outcome, mut busy) = self.ask_manifest().await;
         if outcome == ManifestOutcome::CouldNotCheck {
-            outcome = self.ask_releases().await;
+            let (fallback, fallback_busy) = self.ask_fallback_manifest().await;
+            outcome = fallback;
+            busy |= fallback_busy;
         }
         self.show(|v| match &outcome {
             ManifestOutcome::Available(offer) => {
@@ -327,11 +334,12 @@ impl<N: Net> Updater<N> {
                 v.status = Status::UpToDate;
                 v.update = None;
             }
+            ManifestOutcome::CouldNotCheck if busy => v.status = Status::Busy,
             ManifestOutcome::CouldNotCheck => v.status = Status::CouldNotCheck,
         })
     }
 
-    async fn ask_manifest(&self) -> ManifestOutcome {
+    async fn ask_manifest(&self) -> (ManifestOutcome, bool) {
         self.save(|s| s.last_attempt = Some(now_secs()));
         let saved = self.saved();
         let etag = saved.etag.filter(|_| saved.entry.is_some());
@@ -345,7 +353,7 @@ impl<N: Net> Updater<N> {
                 } else {
                     self.save(|s| s.last_success = Some(now_secs()));
                 }
-                outcome
+                (outcome, false)
             }
             Ok(Fetched::Text { body, etag }) => {
                 let outcome = self.read(&body);
@@ -355,29 +363,35 @@ impl<N: Net> Updater<N> {
                     let extension = extension_version(&entry);
                     self.succeeded(entry, etag, extension);
                 }
-                outcome
+                (outcome, false)
             }
             Err(e) => {
                 eprintln!("the update check failed: {e}");
-                ManifestOutcome::CouldNotCheck
+                (ManifestOutcome::CouldNotCheck, is_busy_error(&e))
             }
         }
     }
 
-    /// GitHub's own list, after a failed manifest and only for a person who asked.
-    async fn ask_releases(&self) -> ManifestOutcome {
-        let repo = repo();
-        let Some(platform) = self.platform else { return ManifestOutcome::CouldNotCheck };
-        let Ok(Fetched::Text { body, .. }) = self.net.get(&repo.releases_api_url(), app_update::MAX_RESPONSE_BYTES, None).await else {
-            return ManifestOutcome::CouldNotCheck;
-        };
-        let Some(entry) = entry_from_releases(&body, &repo, platform) else { return ManifestOutcome::CouldNotCheck };
-        let outcome = self.read(&entry.to_string());
-        if outcome != ManifestOutcome::CouldNotCheck {
-            let extension = app_update::parse_releases(&body, &repo, Platform::Chrome).map(|t| t.release.version);
-            self.succeeded(entry, None, extension);
+    /// CDN copy of the manifest, after a failed primary and only for a person who asked (D73).
+    /// Never sends or saves the primary's ETag.
+    async fn ask_fallback_manifest(&self) -> (ManifestOutcome, bool) {
+        match self.net.get(MANIFEST_FALLBACK_URL, MANIFEST_MAX_BYTES, None).await {
+            Ok(Fetched::Text { body, .. }) => {
+                let outcome = self.read(&body);
+                if outcome != ManifestOutcome::CouldNotCheck
+                    && let Some(entry) = own_entry(&body)
+                {
+                    let extension = extension_version(&entry);
+                    self.succeeded(entry, None, extension);
+                }
+                (outcome, false)
+            }
+            Ok(Fetched::NotModified) => (ManifestOutcome::CouldNotCheck, false),
+            Err(e) => {
+                eprintln!("the fallback update check failed: {e}");
+                (ManifestOutcome::CouldNotCheck, is_busy_error(&e))
+            }
         }
-        outcome
     }
 
     fn succeeded(&self, entry: Value, etag: Option<String>, extension: Option<String>) {
