@@ -196,16 +196,17 @@ fn an_unchanged_manifest_still_offers_the_update_that_was_put_off() {
 }
 
 #[test]
-fn a_press_ignores_the_timers_and_falls_back_to_github_once() {
+fn a_press_ignores_the_timers_and_falls_back_to_cdn_once_without_etag() {
     let (folder, net) = (Folder::new("manual"), Arc::<Fake>::default());
-    folder.write(&Saved { last_success: Some(now_secs()), last_attempt: Some(now_secs()), ..Saved::default() });
+    folder.write(&Saved { last_success: Some(now_secs()), last_attempt: Some(now_secs()), etag: Some("\"old\"".into()), entry: Some(json!({})), ..Saved::default() });
     let u = updater(&folder, &net);
     net.answer(Err("HTTP 503".into()));
-    net.answer(text(releases_of("v0.8.1", &["ks-download-manager-v0.8.1-macos-arm64.dmg", "ks-download-manager-v0.8.1-windows-x64-setup.exe"])));
+    net.answer(text(manifest_of("0.8.1")));
     let seen = run(u.check_now());
     assert_eq!((seen.status, seen.update.unwrap().version.as_str()), (Status::Available, "0.8.1"));
-    assert_eq!(net.urls(), [MANIFEST_URL.to_owned(), repo().releases_api_url()]);
-    assert_eq!(u.extension_latest().as_deref(), Some("0.8.1"));
+    assert_eq!(net.urls(), [MANIFEST_URL.to_owned(), MANIFEST_FALLBACK_URL.to_owned()]);
+    assert_eq!(net.asked.lock().unwrap()[1].1, None, "never send primary ETag to fallback");
+    assert_eq!(u.saved().etag, None, "never save fallback ETag");
     assert_eq!(u.notes_url().as_deref(), Some("https://github.com/kslabs-apps/garuda-downloader/releases/tag/v0.8.1"));
     net.answer(Err("offline".into()));
     net.answer(Err("offline".into()));
@@ -213,6 +214,11 @@ fn a_press_ignores_the_timers_and_falls_back_to_github_once() {
     assert_eq!(seen.status, Status::CouldNotCheck);
     assert!(seen.update.is_some(), "the update found before stays in Settings");
     assert_eq!(net.urls().len(), 4, "never more than two requests for one press");
+    net.answer(Err("HTTP 429".into()));
+    net.answer(Err("HTTP 403".into()));
+    let seen = run(u.check_now());
+    assert_eq!(seen.status, Status::Busy);
+    assert_eq!(serde_json::to_value(seen.status).unwrap(), json!("busy"));
 }
 
 #[test]
