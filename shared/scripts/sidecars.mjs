@@ -15,9 +15,18 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+/**
+ * Removes PyInstaller's unused `_internal/Python.framework` copy from an unpacked macOS
+ * yt-dlp folder; PyInstaller loads `_internal/Python` directly.
+ */
+export function pruneMacosPythonFramework(ytDlpDir) {
+  rmSync(join(ytDlpDir, "_internal", "Python.framework"), { recursive: true, force: true });
+}
+
+async function main() {
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pins = JSON.parse(readFileSync(join(root, "src-tauri/sidecars.json"), "utf8"));
 const out = join(root, "src-tauri/binaries");
@@ -76,6 +85,7 @@ const mark = (name, hash) => writeFileSync(stamp(name), hash);
     const zip = await fetchPinned(pin.url, pin.sha256, windows ? `yt-dlp_win-${version}.zip` : `yt-dlp_macos-${version}.zip`);
     rmSync(join(out, "yt-dlp"), { recursive: true, force: true });
     unzip(zip, join(out, "yt-dlp"));
+    if (!windows) pruneMacosPythonFramework(join(out, "yt-dlp"));
     await fetchTo(`https://raw.githubusercontent.com/yt-dlp/yt-dlp/${version}/LICENSE`, join(licences, "yt-dlp-LICENSE.txt"));
     mark("yt-dlp", pin.sha256);
   }
@@ -132,3 +142,8 @@ const mark = (name, hash) => writeFileSync(stamp(name), hash);
   }
 }
 console.log(`sidecars ready for ${triple} in src-tauri/binaries/`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}
