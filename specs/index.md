@@ -24,3 +24,4 @@ okf_version: "0.2"
 
 * [Dependencies](dependencies.md) - Third-party dependencies are kept to the minimum; the order of preference and what must be reported for each new one.
 * [Clean-room rule](clean-room.md) - What may and may not be used from other download managers, and the working practice that keeps the implementation independent.
+* [Log](log.md) - Dated log of changes to Garuda Downloader specifications.

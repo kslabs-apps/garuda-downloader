@@ -1,3 +1,10 @@
+---
+type: Log
+title: Log
+description: Dated log of changes to Garuda Downloader specifications.
+tags: [log, changelog]
+---
+
 # 2026-12-19
 
 * **Update**: [UI](ui.md), App updates: the suite's shared updater (D67, ks-utility `v0.33.0`) replaces the app's own. Automatic checks are off until switched on, the update list on the KS Labs site is asked instead of GitHub, a pop-up shows what is new, and a Mac update that does not start is rolled back.
