@@ -9,6 +9,7 @@ All notable changes to Garuda Downloader (formerly KS Download Manager). The lay
 - **Less idle work:** the app sleeps when nothing is downloading.
 - **Gentler on servers:** opens fewer connections when a server asks for it.
 - **Smaller Mac download:** removed spare bundled Python framework copies.
+- Updated `ks-utility` to `v0.35.0`.
 
 ## [0.8.0] - 2026-12-20
 
