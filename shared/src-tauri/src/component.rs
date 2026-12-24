@@ -88,6 +88,11 @@ pub async fn update(tools: &Tools) -> Result<Update, Msg> {
     let _ = std::fs::remove_dir_all(&unpack);
     unzip(&zip, &unpack).await?;
     let _ = std::fs::remove_file(&zip);
+    #[cfg(target_os = "macos")]
+    if let Err(e) = prune_macos_python_framework(&unpack) {
+        let _ = std::fs::remove_dir_all(&unpack);
+        return Err(msg!("update.install", detail = e));
+    }
     let exe = unpack.join(EXE);
     if tools.version(&exe).await.as_deref() != Some(tag.as_str()) {
         let _ = std::fs::remove_dir_all(&unpack);
@@ -150,6 +155,18 @@ async fn unzip(zip: &Path, into: &Path) -> Result<(), Msg> {
     }
 }
 
+/// Removes PyInstaller's unused `_internal/Python.framework` copy on macOS.
+/// PyInstaller loads `_internal/Python` directly, so the duplicate framework is dead weight.
+#[cfg(any(target_os = "macos", test))]
+fn prune_macos_python_framework(yt_dlp_dir: &Path) -> std::io::Result<()> {
+    let framework = yt_dlp_dir.join("_internal").join("Python.framework");
+    match std::fs::remove_dir_all(&framework) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +220,28 @@ mod tests {
         assert_eq!(current(&dir), Some(dir.join("2026.11.02").join(EXE)));
         std::fs::write(dir.join("current"), "../2026.11.02").unwrap();
         assert_eq!(current(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prune_removes_python_framework_and_keeps_runtime() {
+        let dir = std::env::temp_dir().join(format!("ks-component-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let internal = dir.join("_internal");
+        let framework_ver = internal.join("Python.framework").join("Versions").join("3.14");
+        std::fs::create_dir_all(&framework_ver).unwrap();
+        std::fs::write(internal.join("Python.framework").join("Python"), b"spare").unwrap();
+        std::fs::write(framework_ver.join("Python"), b"spare").unwrap();
+        std::fs::write(internal.join("Python"), b"runtime").unwrap();
+        std::fs::write(dir.join(EXE), b"bin").unwrap();
+
+        prune_macos_python_framework(&dir).unwrap();
+        assert!(!internal.join("Python.framework").exists());
+        assert_eq!(std::fs::read(internal.join("Python")).unwrap(), b"runtime");
+        assert_eq!(std::fs::read(dir.join(EXE)).unwrap(), b"bin");
+
+        // Idempotent when Python.framework is already absent.
+        prune_macos_python_framework(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
