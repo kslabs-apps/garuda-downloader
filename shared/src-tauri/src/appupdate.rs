@@ -556,6 +556,7 @@ fn own_entry(body: &str) -> Option<Value> {
 }
 
 /// GitHub's newest release for `platform`, in the manifest's form (it has no summary).
+#[cfg(test)]
 fn entry_from_releases(list: &str, repo: &Repo, platform: Platform) -> Option<Value> {
     let found = app_update::parse_releases(list, repo, platform)?;
     let asset = app_update::pick_asset(&found.release.assets, platform, repo)?;
