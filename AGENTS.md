@@ -26,7 +26,7 @@ Run inside `shared/` (wrap heavy Rust builds with `../../scripts/quiet-build.sh`
 
 ## Rules Broken Most Often
 
-1. **Author & zero AI attribution (D60):** Commit as `Kumar Sumit <coding.kumarsumit@gmail.com>` with no `Co-authored-by` or AI attribution lines.
+1. **Author & zero AI attribution (D60):** Commit with the git name that is already set, with no Co-authored-by or AI attribution lines.
 2. **Clean room (`specs/clean-room.md`):** Never read, copy, or adapt source code, binaries, or assets of other download managers. Record every dependency licence in `docs/THIRD_PARTY.md`.
 3. **No unmeasured speed claims & no DRM bypass:** Only quote speed-ups measured in `docs/benchmarks.md`; video/playlist downloads use unmodified `yt-dlp` + `ffmpeg` (`specs/video-playlists.md`).
 4. **EN/HI parity & message codes:** All UI strings live in `shared/src/locales/{en,hi}.json` or `common.*`; Rust sends `msg!` codes, never English sentences. Extension cookies/UA/referrer are never saved to disk.
