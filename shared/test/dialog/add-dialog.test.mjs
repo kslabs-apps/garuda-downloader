@@ -29,11 +29,12 @@ const STAND_IN = `
   window.__TAURI_INTERNALS__ = { transformCallback: () => 1, unregisterCallback() {}, metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
     invoke: async (cmd, args) => { window.__calls.push([cmd, args]); if (cmd === "take_add_request") { const r = request; request = null; return r; } if (cmd === "add_download") return { id: 1 }; if (cmd === "probe_url" && location.search === "?fail") { await new Promise((r) => setTimeout(r, 600)); throw { code: "engine.cantFind", params: { host: "x" } }; } return answers[cmd] ?? null; } };`;
 
-let server, chrome, profile, cdp, url;
+let server, chrome, profile, viteCache, cdp, url;
 
 before(async () => {
   if (skip) return;
-  server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "error", server: { port: 0 } });
+  viteCache = mkdtempSync(join(tmpdir(), "ksdm-vite-"));
+  server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), cacheDir: viteCache, logLevel: "error", server: { port: 0 } });
   await server.listen();
   url = server.resolvedUrls.local[0];
   profile = mkdtempSync(join(tmpdir(), "ksdm-dialog-"));
@@ -68,6 +69,7 @@ after(async () => {
   else chrome?.kill("SIGKILL");
   await server?.close();
   if (profile) rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  if (viteCache) rmSync(viteCache, { recursive: true, force: true, maxRetries: 5 });
 });
 
 const js = async (expression) => (await cdp("Runtime.evaluate", { expression, returnByValue: true })).result.value;
