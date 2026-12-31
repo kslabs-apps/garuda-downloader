@@ -27,7 +27,7 @@ use serde::Serialize;
 
 use crate::video::Tools;
 
-const LATEST: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
+const LATEST: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest";
 #[cfg(not(target_os = "windows"))]
 const ASSET: &str = "yt-dlp_macos.zip";
 #[cfg(target_os = "windows")]
@@ -59,8 +59,8 @@ pub fn current(dir: &Path) -> Option<PathBuf> {
 /// Checks for a newer yt-dlp and installs it. Errors are short sentences for the user.
 pub async fn update(tools: &Tools) -> Result<Update, Msg> {
     let installed = tools.version(&tools.ytdlp()).await.ok_or_else(|| msg!("update.noStart"))?;
-    let release = engine::fetch_text(LATEST, 1 << 20).await.map_err(|e| msg!("update.check", detail = e))?;
-    let tag = latest_tag(&release).ok_or_else(|| msg!("update.version"))?;
+    let location = engine::redirect_location(LATEST).await.map_err(|e| msg!("update.check", detail = e))?;
+    let tag = tag_from_location(&location).ok_or_else(|| msg!("update.version"))?;
     if !newer(&tag, &installed) {
         return Ok(Update::UpToDate { version: installed });
     }
@@ -115,10 +115,16 @@ pub async fn update(tools: &Tools) -> Result<Update, Msg> {
     Ok(Update::Updated { from: installed, to: tag })
 }
 
-fn latest_tag(json: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    let tag = v.get("tag_name")?.as_str()?.trim().to_owned();
-    (!tag.is_empty() && tag.chars().all(|c| c.is_ascii_digit() || c == '.')).then_some(tag)
+fn tag_from_location(location: &str) -> Option<String> {
+    let trimmed = location.trim();
+    let path = if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
+        rest
+    } else {
+        trimmed.strip_prefix('/')?
+    };
+    let rest = path.strip_prefix("yt-dlp/yt-dlp/releases/tag/")?;
+    let tag = rest.split(['?', '#']).next()?.trim_end_matches('/');
+    (!tag.is_empty() && !tag.contains('/') && tag.chars().all(|c| c.is_ascii_digit() || c == '.')).then(|| tag.to_owned())
 }
 
 /// yt-dlp versions are dates (`2026.10.26`, sometimes with a fourth part), so comparing
@@ -211,8 +217,24 @@ mod tests {
 
     #[test]
     fn only_a_plain_version_names_a_folder() {
-        assert_eq!(latest_tag(r#"{"tag_name":"2026.11.02"}"#).as_deref(), Some("2026.11.02"));
-        assert_eq!(latest_tag(r#"{"tag_name":"../../evil"}"#), None);
+        assert_eq!(
+            tag_from_location("https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.02").as_deref(),
+            Some("2026.11.02")
+        );
+        assert_eq!(
+            tag_from_location("/yt-dlp/yt-dlp/releases/tag/2026.11.02?utm=1#top").as_deref(),
+            Some("2026.11.02")
+        );
+        assert_eq!(
+            tag_from_location("https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.02/").as_deref(),
+            Some("2026.11.02")
+        );
+        assert_eq!(tag_from_location("https://github.com/yt-dlp/yt-dlp/releases/tag/../../evil"), None);
+        assert_eq!(tag_from_location("https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.02/extra"), None);
+        assert_eq!(tag_from_location("https://evil.example/yt-dlp/yt-dlp/releases/tag/2026.11.02"), None);
+        assert_eq!(tag_from_location("http://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.02"), None);
+        assert_eq!(tag_from_location("https://github.com/other/repo/releases/tag/2026.11.02"), None);
+        assert_eq!(tag_from_location("https://github.com/yt-dlp/yt-dlp/releases/latest"), None);
         let dir = std::env::temp_dir().join(format!("ks-component-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("2026.11.02")).unwrap();
         std::fs::write(dir.join("2026.11.02").join(EXE), b"x").unwrap();

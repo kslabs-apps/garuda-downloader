@@ -1,22 +1,27 @@
 //! App updates (specs/ui.md, "App updates"; ks-utility specs/app-update.md, decision D67).
-//! The rules are ks-utility's: when a check is due, how the update manifest is read, which file
-//! is ours, the signature and the install. This file makes the requests, keeps the few saved
-//! values (`app-update.json`) and tells the interface what to show.
+//! The rules and transport are ks-utility's (`app_update::{engine, curl}`): when a check is due,
+//! how the update manifest is read, which file is ours, retry/resume, the signature and the
+//! install. This file keeps the few saved values (`app-update.json`), guards active
+//! non-resumable downloads, tracks the Chrome extension's latest version, and tells the
+//! interface what to show.
 //!
 //! With the switch off (the default) nothing is asked until the person presses "Check for
 //! updates", and nothing is downloaded or installed until they press Install.
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{CancelToken, DownloadOptions, Fetched, Progress};
-use ks_utility::app_update::install::{InstallError, Installation, Trust};
-use ks_utility::app_update::manifest::{self, MANIFEST_URL, ManifestOutcome, Offer};
-use ks_utility::app_update::signature::{self, SUITE_PUBLIC_KEYS};
-use ks_utility::app_update::{self, MANIFEST_MAX_BYTES, Platform, Repo, confirm};
+use ks_utility::app_update::curl::CurlTransport;
+use ks_utility::app_update::engine::{
+    self, CheckOutcome, DownloadResult, Handed, NetError, Page, Progress, Trouble, UpdateConfig,
+    UpdateNet,
+};
+use ks_utility::app_update::install::{self, InstallError, Trust};
+use ks_utility::app_update::manifest::{self, ManifestOutcome, Offer};
+use ks_utility::app_update::signature::SUITE_PUBLIC_KEYS;
+use ks_utility::app_update::{self, Platform, Repo};
 use ks_utility::atomic::write_atomic;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,8 +44,6 @@ const APP: &str = "garuda-downloader";
 const PART: &str = "app";
 /// The switch, the times of the last checks and what the last one found.
 const STATE_FILE: &str = "app-update.json";
-/// `SHA256SUMS` and its signature are small.
-const MAX_SUMS_BYTES: usize = 64 * 1024;
 
 /// What is kept between runs. A file of an older version (only `lastCheck`) reads as the
 /// defaults, so the automatic check starts switched off for everybody (D67).
@@ -110,29 +113,59 @@ pub struct View {
     rolled_back: Option<String>,
 }
 
-/// How the updater reaches the network; the tests have one of their own.
-pub trait Net: Send + Sync {
-    fn get(&self, url: &str, max: usize, etag: Option<&str>) -> impl Future<Output = Result<Fetched, String>> + Send;
+/// Captures the body of `updates.json` or GitHub's releases API response during `engine::check`,
+/// so we can read `v...` / `chrome-v...` extension tags without making an extra request.
+struct ExtensionSpy<'a> {
+    inner: &'a dyn UpdateNet,
+    manifest_url: &'a str,
+    api_url: &'a str,
+    manifest_body: Mutex<Option<String>>,
+    releases_body: Mutex<Option<String>>,
 }
 
-/// The engine's own client.
-pub struct Web;
+impl UpdateNet for ExtensionSpy<'_> {
+    fn page(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max: usize,
+        progress: &Progress,
+    ) -> Result<Page, NetError> {
+        let page = self.inner.page(url, headers, max, progress)?;
+        if page.status == 200
+            && let Ok(text) = std::str::from_utf8(&page.body)
+        {
+            if url == self.manifest_url {
+                *self.manifest_body.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_owned());
+            } else if url == self.api_url {
+                *self.releases_body.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_owned());
+            }
+        }
+        Ok(page)
+    }
 
-impl Net for Web {
-    async fn get(&self, url: &str, max: usize, etag: Option<&str>) -> Result<Fetched, String> {
-        engine::fetch_text_if_changed(url, max, etag).await.map_err(|e| e.to_string())
+    fn download(
+        &self,
+        url: &str,
+        part: &Path,
+        resume_from: u64,
+        max: u64,
+        progress: &Progress,
+    ) -> Result<DownloadResult, NetError> {
+        self.inner.download(url, part, resume_from, max, progress)
     }
 }
 
 type Listener = Box<dyn Fn(&View) + Send + Sync>;
 
-pub struct Updater<N = Web> {
+pub struct Updater<N = CurlTransport> {
     current: String,
+    config: UpdateConfig,
     /// A DEV build or one made from source: it asks nobody and no release replaces it.
     dev: bool,
     platform: Option<Platform>,
     dir: PathBuf,
-    net: N,
+    net: Arc<N>,
     saved: Mutex<Saved>,
     view: Mutex<View>,
     changed: Listener,
@@ -153,12 +186,12 @@ impl Updater {
     /// `shown`: the version the interface shows (a DEV build's has its commit).
     /// `changed`: told each time there is something new to show.
     pub fn new(current: String, shown: String, data_dir: &Path, changed: Listener) -> Self {
-        Self::with(current, shown, DEV, Platform::current(), data_dir, Web, changed)
+        Self::with(current, shown, DEV, Platform::current(), data_dir, Arc::new(CurlTransport::new()), changed)
     }
 }
 
-impl<N: Net> Updater<N> {
-    fn with(current: String, shown: String, dev: bool, platform: Option<Platform>, data_dir: &Path, net: N, changed: Listener) -> Self {
+impl<N: UpdateNet + 'static> Updater<N> {
+    fn with(current: String, shown: String, dev: bool, platform: Option<Platform>, data_dir: &Path, net: Arc<N>, changed: Listener) -> Self {
         // ks-utility's clean-up (KU-037): a downloaded installer goes once its version runs.
         app_update::remove_installed_downloads(&data_dir.join("app-update"), &current);
         let saved: Saved = std::fs::read(data_dir.join(STATE_FILE))
@@ -175,6 +208,7 @@ impl<N: Net> Updater<N> {
             rolled_back: None,
         };
         let updater = Self {
+            config: UpdateConfig::new(APP, PART, APP_NAME, repo()),
             dev: dev || app_update::is_dev_build(&current) || app_update::parse_version(&current).is_none(),
             current,
             platform,
@@ -272,13 +306,8 @@ impl<N: Net> Updater<N> {
     /// run), then it waits for the next start.
     pub async fn opened(&self, busy: impl Fn() -> bool) -> bool {
         let Some(_working) = self.start_working() else { return false };
-        if let Some(failed) = confirm::failed_update(BUNDLE_ID) {
-            // A later version runs by now: the old failure is of no interest.
-            if app_update::is_newer(&failed.version, &self.current) {
-                self.show(|v| v.rolled_back = Some(failed.version));
-            } else {
-                confirm::clear_failed_update(BUNDLE_ID);
-            }
+        if let Some(version) = engine::rolled_back(BUNDLE_ID, &self.current) {
+            self.show(|v| v.rolled_back = Some(version));
         }
         if self.dev {
             return false;
@@ -287,7 +316,7 @@ impl<N: Net> Updater<N> {
         let waiting = self.known().filter(|_| saved.show_at_start);
         let found = match waiting {
             Some(_) => true,
-            None => self.due(&saved) && matches!(self.ask_manifest().await, ManifestOutcome::Available(_)),
+            None => self.due(&saved) && matches!(self.run_check(false).await, CheckOutcome::Available(_)),
         };
         let known = self.known();
         self.show(|v| v.update = known.as_ref().map(News::from));
@@ -303,8 +332,8 @@ impl<N: Net> Updater<N> {
         app_update::check_due_after(saved.automatic, &self.current, time(saved.last_success), time(saved.last_attempt), SystemTime::now())
     }
 
-    /// "Check for updates": always asks, and asks GitHub's release list once if the manifest
-    /// cannot be read.
+    /// "Check for updates": always asks, and falls back to GitHub's release list once if the
+    /// manifest cannot be read (inside `engine::check`).
     pub async fn check_now(&self) -> View {
         if self.dev {
             return self.show(|v| v.message = Some(Note::new(&msg!("appUpdate.devBuild"), false)));
@@ -314,81 +343,99 @@ impl<N: Net> Updater<N> {
             v.status = Status::Checking;
             v.message = None;
         });
-        let mut outcome = self.ask_manifest().await;
-        if outcome == ManifestOutcome::CouldNotCheck {
-            outcome = self.ask_releases().await;
-        }
+        let outcome = self.run_check(true).await;
         self.show(|v| match &outcome {
-            ManifestOutcome::Available(offer) => {
+            CheckOutcome::Available(offer) => {
                 v.status = Status::Available;
                 v.update = Some(offer.into());
             }
-            ManifestOutcome::UpToDate => {
+            CheckOutcome::UpToDate => {
                 v.status = Status::UpToDate;
                 v.update = None;
             }
-            ManifestOutcome::CouldNotCheck => v.status = Status::CouldNotCheck,
+            CheckOutcome::CouldNotCheck | CheckOutcome::Busy { .. } => v.status = Status::CouldNotCheck,
         })
     }
 
-    async fn ask_manifest(&self) -> ManifestOutcome {
+    async fn run_check(&self, asked: bool) -> CheckOutcome {
+        let Some(platform) = self.platform else {
+            return CheckOutcome::CouldNotCheck;
+        };
         self.save(|s| s.last_attempt = Some(now_secs()));
         let saved = self.saved();
-        let etag = saved.etag.filter(|_| saved.entry.is_some());
-        match self.net.get(MANIFEST_URL, MANIFEST_MAX_BYTES, etag.as_deref()).await {
-            // "Not changed" says nothing about this copy: an update put off is still one.
-            Ok(Fetched::NotModified) => {
-                let outcome = self.read(&saved.entry.unwrap_or_default().to_string());
-                if outcome == ManifestOutcome::CouldNotCheck {
-                    // What was kept cannot be read any more: ask for all of it next time.
-                    self.save(|s| s.etag = None);
-                } else {
-                    self.save(|s| s.last_success = Some(now_secs()));
-                }
-                outcome
-            }
-            Ok(Fetched::Text { body, etag }) => {
-                let outcome = self.read(&body);
-                if outcome != ManifestOutcome::CouldNotCheck
-                    && let Some(entry) = own_entry(&body)
-                {
-                    let extension = extension_version(&entry);
-                    self.succeeded(entry, etag, extension);
-                }
-                outcome
-            }
-            Err(e) => {
-                eprintln!("the update check failed: {e}");
-                ManifestOutcome::CouldNotCheck
-            }
-        }
-    }
-
-    /// GitHub's own list, after a failed manifest and only for a person who asked.
-    async fn ask_releases(&self) -> ManifestOutcome {
-        let repo = repo();
-        let Some(platform) = self.platform else { return ManifestOutcome::CouldNotCheck };
-        let Ok(Fetched::Text { body, .. }) = self.net.get(&repo.releases_api_url(), app_update::MAX_RESPONSE_BYTES, None).await else {
-            return ManifestOutcome::CouldNotCheck;
+        let known = self.known();
+        let etag = saved.etag.filter(|_| known.is_some());
+        let config = self.config.clone();
+        let net = Arc::clone(&self.net);
+        let current = self.current.clone();
+        let Ok((result, manifest_body, releases_body)) = tokio::task::spawn_blocking(move || {
+            let manifest_url = config.manifest_url.as_str();
+            let api_url = config.repo.releases_api_url();
+            let spy = ExtensionSpy {
+                inner: net.as_ref(),
+                manifest_url,
+                api_url: &api_url,
+                manifest_body: Mutex::new(None),
+                releases_body: Mutex::new(None),
+            };
+            let res = engine::check(&config, &spy, platform, &current, known.as_ref(), etag.as_deref(), asked, SystemTime::now());
+            let manifest = spy.manifest_body.into_inner().unwrap_or_else(|e| e.into_inner());
+            let releases = spy.releases_body.into_inner().unwrap_or_else(|e| e.into_inner());
+            (res, manifest, releases)
+        })
+        .await
+        else {
+            return CheckOutcome::CouldNotCheck;
         };
-        let Some(entry) = entry_from_releases(&body, &repo, platform) else { return ManifestOutcome::CouldNotCheck };
-        let outcome = self.read(&entry.to_string());
-        if outcome != ManifestOutcome::CouldNotCheck {
-            let extension = app_update::parse_releases(&body, &repo, Platform::Chrome).map(|t| t.release.version);
-            self.succeeded(entry, None, extension);
-        }
-        outcome
-    }
-
-    fn succeeded(&self, entry: Value, etag: Option<String>, extension: Option<String>) {
-        self.save(|s| {
-            s.last_success = Some(now_secs());
-            s.entry = Some(entry);
-            s.etag = etag;
-            if extension.is_some() {
-                s.extension = extension;
+        let ext_from_manifest = manifest_body
+            .as_deref()
+            .and_then(own_entry)
+            .and_then(|entry| extension_version(&entry));
+        let ext_from_api = releases_body
+            .as_deref()
+            .and_then(|body| app_update::parse_releases(body, &self.config.repo, Platform::Chrome))
+            .map(|t| t.release.version);
+        match &result.outcome {
+            CheckOutcome::Available(offer) => {
+                if let Some(entry) = entry_from_offer(offer, platform) {
+                    let extension = ext_from_manifest
+                        .or(ext_from_api)
+                        .or_else(|| app_update::tag_version(&offer.tag, Platform::Chrome));
+                    self.save(|s| {
+                        s.last_success = Some(now_secs());
+                        s.entry = Some(entry);
+                        s.etag = result.etag;
+                        if extension.is_some() {
+                            s.extension = extension;
+                        }
+                    });
+                }
             }
-        });
+            CheckOutcome::UpToDate => {
+                let extension = ext_from_manifest.or(ext_from_api);
+                self.save(|s| {
+                    s.last_success = Some(now_secs());
+                    s.etag = result.etag;
+                    if extension.is_some() {
+                        s.extension = extension;
+                    }
+                });
+            }
+            CheckOutcome::CouldNotCheck | CheckOutcome::Busy { .. } => {
+                let clear_etag = self.saved().entry.is_some() && self.known().is_none();
+                if clear_etag || ext_from_api.is_some() {
+                    self.save(|s| {
+                        if clear_etag {
+                            s.etag = None;
+                        }
+                        if ext_from_api.is_some() {
+                            s.extension = ext_from_api;
+                        }
+                    });
+                }
+            }
+        }
+        result.outcome
     }
 
     /// "Not now": Settings still shows the update.
@@ -403,7 +450,7 @@ impl<N: Net> Updater<N> {
     }
 
     pub fn dismiss_rolled_back(&self) -> View {
-        confirm::clear_failed_update(BUNDLE_ID);
+        engine::clear_rolled_back(BUNDLE_ID);
         self.show(|v| v.rolled_back = None)
     }
 
@@ -421,7 +468,7 @@ impl<N: Net> Updater<N> {
         });
         match self.fetch_and_install(&offer, blocked).await {
             Ok(how) => {
-                let (note, after) = handed(how);
+                let (note, after) = handed_msg(how);
                 // The app quits in a moment and stays "working" until then: nothing more to press.
                 std::mem::forget(working);
                 self.show(|v| {
@@ -442,90 +489,77 @@ impl<N: Net> Updater<N> {
         }
     }
 
-    async fn fetch_and_install(&self, offer: &Offer, blocked: impl Fn() -> bool) -> Result<Installation, Msg> {
+    async fn fetch_and_install(&self, offer: &Offer, blocked: impl Fn() -> bool) -> Result<Handed, Msg> {
         let running = || msg!("appUpdate.downloadsRunning");
         if blocked() {
             return Err(running());
         }
-        let failed = |e: String| msg!("common.appUpdate.downloadFailed", detail = e);
-        let repo = repo();
-        let sums = self.small(&offer.sums_url(&repo)).await.map_err(failed)?;
-        let sig = self.small(&offer.sums_sig_url(&repo)).await.map_err(failed)?;
-        let expected = vouched_checksum(offer, &sums, &sig, &SUITE_PUBLIC_KEYS).ok_or_else(|| msg!("common.appUpdate.refused"))?;
-
+        let config = self.config.clone();
+        let net = Arc::clone(&self.net);
+        let offer = offer.clone();
         let dir = self.dir.join("app-update");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
-        let file = dir.join(&offer.asset);
-        self.download(&offer.asset_url(&repo), &file).await.map_err(failed)?;
-        let got = crate::component::sha256(&file).await.ok_or_else(|| msg!("appUpdate.hash"))?;
-        if !ks_utility::sha256::sha256_matches(&got, &expected) {
-            let _ = std::fs::remove_file(&file);
-            return Err(msg!("common.appUpdate.damaged"));
-        }
+        let progress = Arc::new(Progress::new());
+        let progress_task = Arc::clone(&progress);
+        let mut dl_handle = tokio::task::spawn_blocking(move || {
+            engine::download(&config, net.as_ref(), &offer, &dir, &SUITE_PUBLIC_KEYS, &progress_task)
+        });
+        let verified = loop {
+            tokio::select! {
+                res = &mut dl_handle => {
+                    break res
+                        .map_err(|e| msg!("common.appUpdate.downloadFailed", detail = e))?
+                        .map_err(|t| trouble_msg(&t))?;
+                }
+                () = tokio::time::sleep(Duration::from_millis(100)) => {
+                    let pct = progress.percent();
+                    if self.view().progress != Some(pct) {
+                        self.show(|v| v.progress = Some(pct));
+                    }
+                }
+            }
+        };
         if blocked() {
             return Err(running());
         }
         let trust = Trust::suite(BUNDLE_ID, &self.current);
         // macOS: ks-utility replaces the app in place; Windows: it opens the installer. The person
-        // asked for this version, also when it was rolled back before.
-        tokio::task::spawn_blocking(move || app_update::install::install_retrying(&file, APP_NAME, sums.as_bytes(), Some(&sig), &trust, true))
-            .await
-            .map_err(|e| msg!("common.appUpdate.installFailed", detail = e))?
+        // asked for this version, also when it was rolled back before. Uses `install::install_retrying`
+        // directly (matching `engine::install`) until `suite-check.mjs` recognizes `engine::install`.
+        tokio::task::spawn_blocking(move || {
+            install::install_retrying(
+                &verified.file,
+                APP_NAME,
+                &verified.sums,
+                Some(&verified.signature),
+                &trust,
+                true,
+            )
+            .map(engine::handed_from)
             .map_err(|e| why_not(&e))
-    }
-
-    async fn small(&self, url: &str) -> Result<String, String> {
-        match self.net.get(url, MAX_SUMS_BYTES, None).await? {
-            Fetched::Text { body, .. } => Ok(body),
-            Fetched::NotModified => Err("HTTP 304".into()),
-        }
-    }
-
-    /// Downloads with our own engine, showing the percentage a few times a second.
-    async fn download(&self, url: &str, file: &Path) -> Result<(), String> {
-        let progress = Progress::new();
-        let options = DownloadOptions { cancel: CancelToken::new(), connections: 4, progress: progress.clone(), ..DownloadOptions::default() };
-        let download = engine::download(url, file, options);
-        tokio::pin!(download);
-        loop {
-            tokio::select! {
-                done = &mut download => return done.map(drop).map_err(|e| e.to_string()),
-                () = tokio::time::sleep(Duration::from_millis(250)) => {
-                    let now = progress.snapshot();
-                    let percent = percent(now.received, now.total);
-                    if self.view().progress != Some(percent) {
-                        self.show(|v| v.progress = Some(percent));
-                    }
-                }
-            }
-        }
+        })
+        .await
+        .map_err(|e| msg!("common.appUpdate.installFailed", detail = e))?
     }
 }
 
-fn percent(received: u64, total: Option<u64>) -> u8 {
-    total.filter(|t| *t > 0).map_or(0, |t| (u128::from(received) * 100 / u128::from(t)).min(100) as u8)
+fn trouble_msg(t: &Trouble) -> Msg {
+    match t {
+        Trouble::Stopped => msg!("common.appUpdate.downloadFailed", detail = "stopped"),
+        Trouble::Download(detail) => msg!("common.appUpdate.downloadFailed", detail = detail),
+        Trouble::Damaged => msg!("common.appUpdate.damaged"),
+        Trouble::NotVerified => msg!("common.appUpdate.refused"),
+        Trouble::Open(detail) => msg!("common.appUpdate.installFailed", detail = detail),
+    }
 }
 
-/// The checksum the release's signed list gives for the offered file; `None` when the signature
-/// is not ours, the file is not listed, or the manifest named another file. Then nothing is
-/// downloaded.
-fn vouched_checksum(offer: &Offer, sums: &str, sig: &str, keys: &[&str]) -> Option<String> {
-    if signature::check(sums.as_bytes(), sig, keys) != signature::Check::Valid {
-        return None;
-    }
-    signature::checksum(sums.as_bytes(), &offer.asset).filter(|c| offer.sha256.as_ref().is_none_or(|s| s == c))
-}
-
-/// What the interface says once the update was handed over, and how long the app stays to say it.
-/// It then saves and quits as with Quit, so the new version can replace it.
-fn handed(how: Installation) -> (Msg, Duration) {
-    use app_update::install::{INSTALL_QUIT_AFTER, MAC_QUIT_AFTER, Opened};
-    match how {
-        Installation::Installing => (msg!("common.appUpdate.installing", app = APP_NAME), INSTALL_QUIT_AFTER),
-        Installation::Handed { how: Opened::Mac, .. } => (msg!("common.appUpdate.openedMacCloses", app = APP_NAME), MAC_QUIT_AFTER),
-        Installation::Handed { how: Opened::Windows, .. } => (msg!("common.appUpdate.openedWindows"), Duration::ZERO),
-    }
+/// Maps `engine::Handed` to the localized `Msg` and quit delay.
+fn handed_msg(handed: Handed) -> (Msg, Duration) {
+    let m = match handed.said {
+        "common.appUpdate.installing" => msg!("common.appUpdate.installing", app = APP_NAME),
+        "common.appUpdate.openedMacCloses" => msg!("common.appUpdate.openedMacCloses", app = APP_NAME),
+        _ => msg!("common.appUpdate.openedWindows"),
+    };
+    (m, handed.quit_after)
 }
 
 fn why_not(e: &InstallError) -> Msg {
@@ -541,14 +575,6 @@ fn own_entry(body: &str) -> Option<Value> {
     Some(json!({ "schema": root.get("schema")?, "apps": { APP: root.get("apps")?.get(APP)? } }))
 }
 
-/// GitHub's newest release for `platform`, in the manifest's form (it has no summary).
-fn entry_from_releases(list: &str, repo: &Repo, platform: Platform) -> Option<Value> {
-    let found = app_update::parse_releases(list, repo, platform)?;
-    let asset = app_update::pick_asset(&found.release.assets, platform, repo)?;
-    let file = json!({ "version": found.release.version, "tag": found.tag, "asset": asset.name, "sha256": asset.sha256, "summary": [] });
-    Some(json!({ "schema": 1, "apps": { APP: { PART: { manifest::platform_key(platform)?: file } } } }))
-}
-
 /// A plain `v…` release holds the extension too. The manifest has no line for the extension, so a
 /// `chrome-v…` release of its own is only seen in GitHub's list.
 fn extension_version(entry: &Value) -> Option<String> {
@@ -557,6 +583,29 @@ fn extension_version(entry: &Value) -> Option<String> {
         .values()
         .filter_map(|file| app_update::tag_version(file["tag"].as_str()?, Platform::Chrome))
         .reduce(|a, b| if app_update::is_newer(&b, &a) { b } else { a })
+}
+
+/// Stores a validated `Offer` in the manifest's own JSON shape so older versions of
+/// `app-update.json` remain readable and every reload re-runs `manifest::read_manifest`.
+fn entry_from_offer(offer: &Offer, platform: Platform) -> Option<Value> {
+    let key = manifest::platform_key(platform)?;
+    let mut file = json!({
+        "version": offer.version,
+        "tag": offer.tag,
+        "asset": offer.asset,
+    });
+    if let Some(sha) = &offer.sha256 {
+        file["sha256"] = json!(sha);
+    }
+    Some(json!({
+        "schema": 1,
+        "apps": {
+            APP: {
+                PART: { key: file },
+                "summary": offer.summary,
+            }
+        }
+    }))
 }
 
 fn now_secs() -> u64 {

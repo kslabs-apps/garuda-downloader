@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use reqwest::header::{CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderMap, IF_NONE_MATCH, LAST_MODIFIED, RANGE};
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderMap, IF_NONE_MATCH, LAST_MODIFIED, LOCATION, RANGE};
 
 use ks_utility::content_disposition::{content_disposition_filename, percent_decode};
 use ks_utility::file_name::sanitize_file_name;
@@ -112,6 +112,30 @@ fn media_type(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(CONTENT_TYPE)?.to_str().ok()?;
     let t = value.split(';').next()?.trim().to_ascii_lowercase();
     (!t.is_empty()).then_some(t)
+}
+
+/// Requests `url` without following redirects and returns the `Location` header from a `3xx`
+/// response. Used for release tag checks (e.g. GitHub `/releases/latest`) without hitting the
+/// rate-limited JSON API.
+pub async fn redirect_location(url: &str) -> Result<String, EngineError> {
+    let url = parse_url(url)?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(15))
+        .user_agent(concat!("KS-Download-Manager/", env!("CARGO_PKG_VERSION")))
+        .build()?;
+    let resp = get(&client, &url).send().await?;
+    let status = resp.status();
+    if !status.is_redirection() {
+        return Err(EngineError::HttpStatus(status.as_u16()));
+    }
+    resp.headers()
+        .get(LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| EngineError::Network("redirect reply has no Location header".into()))
 }
 
 /// Fetches a small text resource (at most `max` bytes), for the few non-download requests
@@ -257,5 +281,35 @@ mod tests {
     fn weak_etag_is_not_used_for_if_range() {
         assert_eq!(Validator::ETag("W/\"x\"".into()).if_range(), None);
         assert_eq!(Validator::ETag("\"x\"".into()).if_range(), Some("\"x\""));
+    }
+
+    #[tokio::test]
+    async fn redirect_location_returns_location_without_following() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let n = socket.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("GET /latest ") {
+                    "HTTP/1.1 302 Found\r\nLocation: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.02\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else if req.starts_with("GET /no-loc ") {
+                    "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                };
+                socket.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+        assert_eq!(
+            redirect_location(&format!("http://{addr}/latest")).await.unwrap(),
+            "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.02"
+        );
+        assert!(redirect_location(&format!("http://{addr}/no-loc")).await.is_err());
+        assert!(matches!(redirect_location(&format!("http://{addr}/ok")).await, Err(EngineError::HttpStatus(200))));
+        server.await.unwrap();
     }
 }
