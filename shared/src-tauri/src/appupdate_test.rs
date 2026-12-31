@@ -82,11 +82,6 @@ fn text(body: String) -> Result<Page, NetError> {
     Ok(Page { status: 200, body: body.into_bytes(), etag: Some("\"one\"".into()), retry_after: None, unchanged: false })
 }
 
-fn own_entry(body: &str) -> Option<Value> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    Some(json!({ "schema": root.get("schema")?, "apps": { APP: root.get("apps")?.get(APP)? } }))
-}
-
 fn manifest_with(version: &str, tag: &str, asset: &str) -> String {
     let file = json!({ "version": version, "tag": tag, "asset": asset, "sha256": "a".repeat(64) });
     json!({ "schema": 1, "generated": "2026-12-19T00:00:00Z", "apps": {
@@ -414,4 +409,38 @@ fn standalone_chrome_release_from_fallback_updates_extension_latest() {
     net.answer(text(releases));
     let _ = run(u.check_now());
     assert_eq!(u.extension_latest().as_deref(), Some("0.9.0"));
+}
+
+#[test]
+fn manifest_200_up_to_date_still_updates_extension_latest() {
+    let (folder, net) = (Folder::new("ext-manifest-uptodate"), Arc::<Fake>::default());
+    let u = updater(&folder, &net);
+    let manifest = json!({
+        "schema": 1,
+        "generated": "2026-12-31T00:00:00Z",
+        "apps": {
+            APP: {
+                PART: {
+                    "macos": {
+                        "version": "0.7.0",
+                        "tag": "v0.7.0",
+                        "asset": "ks-download-manager-v0.7.0-macos-arm64.dmg",
+                        "sha256": "a".repeat(64)
+                    },
+                    "windows": {
+                        "version": "0.8.0",
+                        "tag": "v0.8.0",
+                        "asset": "ks-download-manager-v0.8.0-windows-x64-setup.exe",
+                        "sha256": "b".repeat(64)
+                    }
+                },
+                "summary": []
+            }
+        }
+    })
+    .to_string();
+    net.answer(text(manifest));
+    let seen = run(u.check_now());
+    assert_eq!(seen.status, Status::UpToDate);
+    assert_eq!(u.extension_latest().as_deref(), Some("0.8.0"));
 }

@@ -113,11 +113,13 @@ pub struct View {
     rolled_back: Option<String>,
 }
 
-/// Captures the body of GitHub's releases API response when `engine::check` falls back to it,
-/// so we can read standalone `chrome-v...` extension tags without making an extra request.
+/// Captures the body of `updates.json` or GitHub's releases API response during `engine::check`,
+/// so we can read `v...` / `chrome-v...` extension tags without making an extra request.
 struct ExtensionSpy<'a> {
     inner: &'a dyn UpdateNet,
+    manifest_url: &'a str,
     api_url: &'a str,
+    manifest_body: Mutex<Option<String>>,
     releases_body: Mutex<Option<String>>,
 }
 
@@ -130,10 +132,14 @@ impl UpdateNet for ExtensionSpy<'_> {
         progress: &Progress,
     ) -> Result<Page, NetError> {
         let page = self.inner.page(url, headers, max, progress)?;
-        if url == self.api_url && page.status == 200
+        if page.status == 200
             && let Ok(text) = std::str::from_utf8(&page.body)
         {
-            *self.releases_body.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_owned());
+            if url == self.manifest_url {
+                *self.manifest_body.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_owned());
+            } else if url == self.api_url {
+                *self.releases_body.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_owned());
+            }
         }
         Ok(page)
     }
@@ -362,17 +368,29 @@ impl<N: UpdateNet + 'static> Updater<N> {
         let config = self.config.clone();
         let net = Arc::clone(&self.net);
         let current = self.current.clone();
-        let Ok((result, releases_body)) = tokio::task::spawn_blocking(move || {
+        let Ok((result, manifest_body, releases_body)) = tokio::task::spawn_blocking(move || {
+            let manifest_url = config.manifest_url.as_str();
             let api_url = config.repo.releases_api_url();
-            let spy = ExtensionSpy { inner: net.as_ref(), api_url: &api_url, releases_body: Mutex::new(None) };
+            let spy = ExtensionSpy {
+                inner: net.as_ref(),
+                manifest_url,
+                api_url: &api_url,
+                manifest_body: Mutex::new(None),
+                releases_body: Mutex::new(None),
+            };
             let res = engine::check(&config, &spy, platform, &current, known.as_ref(), etag.as_deref(), asked, SystemTime::now());
-            let body = spy.releases_body.into_inner().unwrap_or_else(|e| e.into_inner());
-            (res, body)
+            let manifest = spy.manifest_body.into_inner().unwrap_or_else(|e| e.into_inner());
+            let releases = spy.releases_body.into_inner().unwrap_or_else(|e| e.into_inner());
+            (res, manifest, releases)
         })
         .await
         else {
             return CheckOutcome::CouldNotCheck;
         };
+        let ext_from_manifest = manifest_body
+            .as_deref()
+            .and_then(own_entry)
+            .and_then(|entry| extension_version(&entry));
         let ext_from_api = releases_body
             .as_deref()
             .and_then(|body| app_update::parse_releases(body, &self.config.repo, Platform::Chrome))
@@ -380,7 +398,9 @@ impl<N: UpdateNet + 'static> Updater<N> {
         match &result.outcome {
             CheckOutcome::Available(offer) => {
                 if let Some(entry) = entry_from_offer(offer, platform) {
-                    let extension = ext_from_api.or_else(|| app_update::tag_version(&offer.tag, Platform::Chrome));
+                    let extension = ext_from_manifest
+                        .or(ext_from_api)
+                        .or_else(|| app_update::tag_version(&offer.tag, Platform::Chrome));
                     self.save(|s| {
                         s.last_success = Some(now_secs());
                         s.entry = Some(entry);
@@ -392,11 +412,12 @@ impl<N: UpdateNet + 'static> Updater<N> {
                 }
             }
             CheckOutcome::UpToDate => {
+                let extension = ext_from_manifest.or(ext_from_api);
                 self.save(|s| {
                     s.last_success = Some(now_secs());
                     s.etag = result.etag;
-                    if ext_from_api.is_some() {
-                        s.extension = ext_from_api;
+                    if extension.is_some() {
+                        s.extension = extension;
                     }
                 });
             }
@@ -546,6 +567,22 @@ fn why_not(e: &InstallError) -> Msg {
         InstallError::Refused(_) => msg!("common.appUpdate.refused"),
         InstallError::Io(e) => msg!("common.appUpdate.installFailed", detail = e),
     }
+}
+
+/// This app's part of the manifest, alone and in the same form.
+fn own_entry(body: &str) -> Option<Value> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    Some(json!({ "schema": root.get("schema")?, "apps": { APP: root.get("apps")?.get(APP)? } }))
+}
+
+/// A plain `v…` release holds the extension too. The manifest has no line for the extension, so a
+/// `chrome-v…` release of its own is only seen in GitHub's list.
+fn extension_version(entry: &Value) -> Option<String> {
+    entry["apps"][APP][PART]
+        .as_object()?
+        .values()
+        .filter_map(|file| app_update::tag_version(file["tag"].as_str()?, Platform::Chrome))
+        .reduce(|a, b| if app_update::is_newer(&b, &a) { b } else { a })
 }
 
 /// Stores a validated `Offer` in the manifest's own JSON shape so older versions of
