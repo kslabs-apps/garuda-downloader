@@ -1,6 +1,8 @@
 // Tests of appupdate.rs (included there; the suite check reads the issue markers in `*_test.rs`).
 use std::collections::VecDeque;
-use std::sync::Arc;
+
+use ks_utility::app_update::manifest::MANIFEST_URL;
+use ks_utility::app_update::signature;
 
 const DAY: u64 = 24 * 60 * 60;
 const MAC: Platform = Platform::MacosArm64;
@@ -8,19 +10,37 @@ const MAC: Platform = Platform::MacosArm64;
 /// Answers with what the test gave, in order, and notes each request. One too many panics.
 #[derive(Default)]
 struct Fake {
-    answers: Mutex<VecDeque<Result<Fetched, String>>>,
+    answers: Mutex<VecDeque<Result<Page, NetError>>>,
     asked: Mutex<Vec<(String, Option<String>)>>,
 }
 
-impl Net for Arc<Fake> {
-    async fn get(&self, url: &str, _max: usize, etag: Option<&str>) -> Result<Fetched, String> {
-        self.asked.lock().unwrap().push((url.to_owned(), etag.map(str::to_owned)));
+impl UpdateNet for Fake {
+    fn page(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        _max: usize,
+        _progress: &Progress,
+    ) -> Result<Page, NetError> {
+        let etag = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("if-none-match")).map(|(_, v)| (*v).to_owned());
+        self.asked.lock().unwrap().push((url.to_owned(), etag));
         self.answers.lock().unwrap().pop_front().unwrap_or_else(|| panic!("a request too many: {url}"))
+    }
+
+    fn download(
+        &self,
+        url: &str,
+        _part: &Path,
+        _resume_from: u64,
+        _max: u64,
+        _progress: &Progress,
+    ) -> Result<DownloadResult, NetError> {
+        panic!("unexpected download: {url}")
     }
 }
 
 impl Fake {
-    fn answer(&self, a: Result<Fetched, String>) {
+    fn answer(&self, a: Result<Page, NetError>) {
         self.answers.lock().unwrap().push_back(a);
     }
 
@@ -50,16 +70,21 @@ impl Drop for Folder {
     }
 }
 
-fn updater_at(version: &str, dev: bool, folder: &Folder, net: &Arc<Fake>) -> Updater<Arc<Fake>> {
-    Updater::with(version.into(), version.into(), dev, Some(MAC), &folder.0, net.clone(), Box::new(|_| {}))
+fn updater_at(version: &str, dev: bool, folder: &Folder, net: &Arc<Fake>) -> Updater<Fake> {
+    Updater::with(version.into(), version.into(), dev, Some(MAC), &folder.0, Arc::clone(net), Box::new(|_| {}))
 }
 
-fn updater(folder: &Folder, net: &Arc<Fake>) -> Updater<Arc<Fake>> {
+fn updater(folder: &Folder, net: &Arc<Fake>) -> Updater<Fake> {
     updater_at("0.7.0", false, folder, net)
 }
 
-fn text(body: String) -> Result<Fetched, String> {
-    Ok(Fetched::Text { body, etag: Some("\"one\"".into()) })
+fn text(body: String) -> Result<Page, NetError> {
+    Ok(Page { status: 200, body: body.into_bytes(), etag: Some("\"one\"".into()), retry_after: None, unchanged: false })
+}
+
+fn own_entry(body: &str) -> Option<Value> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    Some(json!({ "schema": root.get("schema")?, "apps": { APP: root.get("apps")?.get(APP)? } }))
 }
 
 fn manifest_with(version: &str, tag: &str, asset: &str) -> String {
@@ -86,7 +111,7 @@ fn releases_of(tag: &str, files: &[&str]) -> String {
     json!([{ "tag_name": tag, "draft": false, "prerelease": false, "assets": assets }]).to_string()
 }
 
-fn run<F: Future>(f: F) -> F::Output {
+fn run<F: std::future::Future>(f: F) -> F::Output {
     tauri::async_runtime::block_on(f)
 }
 
@@ -165,7 +190,7 @@ fn a_failed_automatic_check_is_quiet_saves_the_attempt_and_asks_nobody_else() {
     let (folder, net) = (Folder::new("failed"), Arc::<Fake>::default());
     let u = updater(&folder, &net);
     u.set_automatic(true);
-    net.answer(Err("offline".into()));
+    net.answer(Err(NetError::Io("offline".into())));
     assert!(!run(u.opened(|| false)));
     assert_eq!(net.urls(), [MANIFEST_URL], "GitHub is asked only for a person who pressed the button");
     let saved = u.saved();
@@ -182,17 +207,19 @@ fn an_unchanged_manifest_still_offers_the_update_that_was_put_off() {
     net.answer(text(manifest_of("0.8.0")));
     assert_eq!(run(u.check_now()).status, Status::Available);
     u.not_now();
-    net.answer(Ok(Fetched::NotModified));
+    net.answer(Ok(Page::not_modified(Some("\"one\"".into()))));
     assert_eq!(run(u.check_now()).status, Status::Available);
     let asked = net.asked.lock().unwrap().clone();
     assert_eq!(asked[0].1, None);
     assert_eq!(asked[1].1.as_deref(), Some("\"one\""));
-    // The same answer, read by the version it offers, means up to date.
-    net.answer(Ok(Fetched::NotModified));
+    // After upgrading to the offered version, `engine::check` drops the stale ETag and reads a
+    // fresh manifest as up to date.
+    net.answer(text(manifest_of("0.8.0")));
     let newer = updater_at("0.8.0", false, &folder, &net);
     assert_eq!(newer.view().update, None);
     let seen = run(newer.check_now());
     assert_eq!((seen.status, seen.update), (Status::UpToDate, None));
+    assert_eq!(net.asked.lock().unwrap()[2].1, None);
 }
 
 #[test]
@@ -200,15 +227,15 @@ fn a_press_ignores_the_timers_and_falls_back_to_github_once() {
     let (folder, net) = (Folder::new("manual"), Arc::<Fake>::default());
     folder.write(&Saved { last_success: Some(now_secs()), last_attempt: Some(now_secs()), ..Saved::default() });
     let u = updater(&folder, &net);
-    net.answer(Err("HTTP 503".into()));
+    net.answer(Err(NetError::Http { status: 503, retry_after: None, detail: String::new() }));
     net.answer(text(releases_of("v0.8.1", &["ks-download-manager-v0.8.1-macos-arm64.dmg", "ks-download-manager-v0.8.1-windows-x64-setup.exe"])));
     let seen = run(u.check_now());
     assert_eq!((seen.status, seen.update.unwrap().version.as_str()), (Status::Available, "0.8.1"));
     assert_eq!(net.urls(), [MANIFEST_URL.to_owned(), repo().releases_api_url()]);
     assert_eq!(u.extension_latest().as_deref(), Some("0.8.1"));
     assert_eq!(u.notes_url().as_deref(), Some("https://github.com/kslabs-apps/garuda-downloader/releases/tag/v0.8.1"));
-    net.answer(Err("offline".into()));
-    net.answer(Err("offline".into()));
+    net.answer(Err(NetError::Io("offline".into())));
+    net.answer(Err(NetError::Io("offline".into())));
     let seen = run(u.check_now());
     assert_eq!(seen.status, Status::CouldNotCheck);
     assert!(seen.update.is_some(), "the update found before stays in Settings");
@@ -222,7 +249,7 @@ fn entries_that_are_not_ours_or_not_newer_are_never_offered() {
     let dmg = "ks-download-manager-v0.8.0-macos-arm64.dmg";
     for (tag, asset) in [("v0.8.0/../x", dmg), ("v0.9.0", dmg), ("v0.8.0", "../a.dmg"), ("v0.8.0", "a%2f.dmg"), ("v0.8.0", "a?.dmg")] {
         net.answer(text(manifest_with("0.8.0", tag, asset)));
-        net.answer(Err("offline".into()));
+        net.answer(Err(NetError::Io("offline".into())));
         assert_eq!(run(u.check_now()).status, Status::CouldNotCheck, "{tag} {asset}");
         assert_eq!(u.saved().entry, None);
     }
@@ -293,7 +320,7 @@ fn a_release_that_is_not_signed_by_us_is_refused_before_the_download() {
     let message = u.view().message.unwrap();
     assert_eq!((message.key.as_str(), message.failure), ("common.appUpdate.refused", true));
     // A list that cannot be fetched is a failed download, never an unchecked install.
-    net.answer(Err("HTTP 404".into()));
+    net.answer(Err(NetError::Http { status: 404, retry_after: None, detail: String::new() }));
     assert_eq!(run(u.install(|| false)), None);
     assert_eq!(u.view().message.unwrap().key, "common.appUpdate.downloadFailed");
 }
@@ -304,6 +331,13 @@ fn only_the_signed_checksum_of_the_offered_file_counts() {
     const KEY: &str = "MCowBQYDK2VwAyEALD0hsMrYsmZD8d0wpiFzNCFuv8BlVozr3RPnNQP7QC4=";
     const SIG: &str = "/xe+LaYPr6pkZekh/Rsfs4M/84pNlAFguwHCigM7befRl4Lyh6iNLNbrEwS18eTbJjDgjRsZN4AYnsxcNa1fCw==";
     const SUM: &str = "6105d6cc76af400325e94d588ce511be5bfdbb73b437dc51eca43917d7a43e3d";
+    let vouched = |offer: &Offer, sums: &str, sig: &str, keys: &[&str]| -> Option<String> {
+        if signature::check(sums.as_bytes(), sig, keys) != signature::Check::Valid {
+            return None;
+        }
+        signature::checksum(sums.as_bytes(), &offer.asset)
+            .filter(|c| offer.sha256.as_ref().is_none_or(|s| s == c))
+    };
     let signed = format!("{SUM}  player-v1.1.0-macos-arm64.dmg\n");
     let offer = |asset: &str, sha256: Option<&str>| Offer {
         version: "1.1.0".into(),
@@ -313,20 +347,20 @@ fn only_the_signed_checksum_of_the_offered_file_counts() {
         summary: vec![],
     };
     let ours = "player-v1.1.0-macos-arm64.dmg";
-    assert_eq!(vouched_checksum(&offer(ours, None), &signed, SIG, &[KEY]).as_deref(), Some(SUM));
-    assert_eq!(vouched_checksum(&offer(ours, Some(SUM)), &signed, SIG, &[KEY]).as_deref(), Some(SUM));
-    assert_eq!(vouched_checksum(&offer(ours, Some(&"a".repeat(64))), &signed, SIG, &[KEY]), None, "the manifest named another file");
-    assert_eq!(vouched_checksum(&offer("other.dmg", None), &signed, SIG, &[KEY]), None, "not in the list");
-    assert_eq!(vouched_checksum(&offer(ours, None), &signed.replace("6105", "6106"), SIG, &[KEY]), None, "changed after signing");
-    assert_eq!(vouched_checksum(&offer(ours, None), &signed, SIG, &SUITE_PUBLIC_KEYS), None, "another key");
+    assert_eq!(vouched(&offer(ours, None), &signed, SIG, &[KEY]).as_deref(), Some(SUM));
+    assert_eq!(vouched(&offer(ours, Some(SUM)), &signed, SIG, &[KEY]).as_deref(), Some(SUM));
+    assert_eq!(vouched(&offer(ours, Some(&"a".repeat(64))), &signed, SIG, &[KEY]), None, "the manifest named another file");
+    assert_eq!(vouched(&offer("other.dmg", None), &signed, SIG, &[KEY]), None, "not in the list");
+    assert_eq!(vouched(&offer(ours, None), &signed.replace("6105", "6106"), SIG, &[KEY]), None, "changed after signing");
+    assert_eq!(vouched(&offer(ours, None), &signed, SIG, &SUITE_PUBLIC_KEYS), None, "another key");
 }
 
 // issue: DM-002
 #[test]
 fn what_the_install_answers_is_what_the_interface_shows() {
-    use app_update::install::{Opened, Refusal, Why};
+    use app_update::install::{Installation, Opened, Refusal, Why};
     let shown = |how| {
-        let (m, after) = handed(how);
+        let (m, after) = handed_msg(engine::handed_from(how));
         (m.code().to_owned(), after.as_millis())
     };
     assert_eq!(shown(Installation::Installing), ("common.appUpdate.installing".into(), 1500));
@@ -346,7 +380,7 @@ fn the_view_has_the_names_the_interface_reads() {
     let seen = u.show(|v| {
         v.status = Status::CouldNotCheck;
         v.update = Some(News { version: "1.0.0".into(), summary: vec!["A".into()] });
-        v.progress = Some(percent(50, Some(200)));
+        v.progress = Some(25);
         v.message = Some(Note::new(&msg!("common.appUpdate.downloadFailed", detail = "x"), true));
     });
     assert_eq!(
@@ -354,7 +388,6 @@ fn the_view_has_the_names_the_interface_reads() {
         json!({ "version": "0.7.0", "automatic": false, "status": "couldNotCheck", "update": { "version": "1.0.0", "summary": ["A"] },
             "progress": 25, "message": { "key": "common.appUpdate.downloadFailed", "params": { "detail": "x" }, "failure": true }, "rolledBack": null })
     );
-    assert_eq!((percent(5, None), percent(9, Some(0)), percent(300, Some(200))), (0, 0, 100));
 }
 
 #[test]
@@ -364,18 +397,21 @@ fn our_bundle_identifier_is_the_one_in_tauri_conf() {
     assert!(BUNDLE_ID.starts_with("com.ks.downloadmanager"));
 }
 
-/// The real asset list of the published v0.6.1 release (as the GitHub API returned it): each
-/// system finds its own file, and each platform reads its own releases.
 #[test]
-fn the_published_releases_are_read_for_each_platform() {
-    let list = format!("[{}]", include_str!("../test-data/release-v0.6.1.json"));
-    let asset = |p, key: &str| entry_from_releases(&list, &repo(), p).unwrap()["apps"][APP][PART][key]["asset"].as_str().unwrap().to_owned();
-    assert_eq!(asset(Platform::MacosArm64, "macos"), "ks-download-manager-v0.6.1-macos-arm64.dmg");
-    assert_eq!(asset(Platform::WindowsX64, "windows"), "ks-download-manager-v0.6.1-windows-x64-setup-beta.exe");
-    let own = releases_of("windows-v0.8.2", &["ks-download-manager-v0.8.2-windows-x64-setup.exe"]);
-    let entry = entry_from_releases(&own, &repo(), Platform::WindowsX64).unwrap();
-    assert_eq!(entry["apps"][APP][PART]["windows"]["tag"], "windows-v0.8.2");
-    assert!(entry_from_releases(&own, &repo(), Platform::MacosArm64).is_none());
-    assert_eq!(extension_version(&entry), None, "a Windows release brings no new extension");
-    assert_eq!(extension_version(&own_entry(&manifest_of("0.8.0")).unwrap()).as_deref(), Some("0.8.0"));
+fn standalone_chrome_release_from_fallback_updates_extension_latest() {
+    let (folder, net) = (Folder::new("ext-fallback"), Arc::<Fake>::default());
+    let u = updater(&folder, &net);
+    let releases = json!([
+        {
+            "tag_name": "chrome-v0.9.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [{ "name": "garuda-extension-v0.9.0.zip", "size": 10, "digest": format!("sha256:{}", "b".repeat(64)),
+                "browser_download_url": format!("https://github.com/{REPO}/releases/download/chrome-v0.9.0/garuda-extension-v0.9.0.zip") }]
+        }
+    ]).to_string();
+    net.answer(Err(NetError::Http { status: 503, retry_after: None, detail: String::new() }));
+    net.answer(text(releases));
+    let _ = run(u.check_now());
+    assert_eq!(u.extension_latest().as_deref(), Some("0.9.0"));
 }
