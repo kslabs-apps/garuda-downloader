@@ -123,7 +123,7 @@ function fakeApp(dir, name, ytFiles) {
   mkdirSync(join(yt, "_internal"), { recursive: true });
   mkdirSync(macos, { recursive: true });
   for (const [rel, body] of Object.entries(ytFiles)) writeFileSync(join(yt, rel), body);
-  for (const tool of ["deno", "ffmpeg", "ffprobe"]) writeFileSync(join(macos, tool), "thn:arm64");
+  for (const tool of ["qjs", "ffmpeg"]) writeFileSync(join(macos, tool), "thn:arm64");
   return { app, yt };
 }
 

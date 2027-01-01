@@ -57,9 +57,8 @@ else
   sign "$YT/yt-dlp_macos"
 fi
 
-# Deno needs JIT; nothing else does.
-sign --entitlements "$HERE/../desktop/mac/signing/deno.entitlements.plist" "$APP/Contents/MacOS/deno"
-sign "$APP/Contents/MacOS/ffmpeg" "$APP/Contents/MacOS/ffprobe"
+# QuickJS is an interpreter with no JIT, so no sidecar needs allow-jit.
+sign "$APP/Contents/MacOS/qjs" "$APP/Contents/MacOS/ffmpeg"
 
 # Seal the app again over the re-signed contents.
 sign --entitlements "$HERE/../desktop/mac/signing/entitlements.plist" "$APP"

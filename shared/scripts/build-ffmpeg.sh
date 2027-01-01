@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the LGPL ffmpeg + ffprobe that the app bundles (specs/video-playlists.md,
+# Builds the LGPL mux-only ffmpeg that the app bundles (specs/video-playlists.md,
 # "Bundled programs").
 #
 #   scripts/build-ffmpeg.sh <work dir> <arm64|windows-x86_64>
@@ -9,7 +9,7 @@
 #
 # The source tarballs (ffmpeg, and zlib for Windows) are pinned by version and SHA-256 in
 # src-tauri/sidecars.json and checked before anything is unpacked.
-# Output: <work dir>/out-<target>/{ffmpeg,ffprobe}[.exe] plus the licence texts.
+# Output: <work dir>/out-<target>/ffmpeg[.exe] plus the licence texts.
 #
 # Licence: LGPL-2.1-or-later. No --enable-gpl, no --enable-nonfree, no external
 # libraries except compatible ones: zlib (the system copy on macOS, built from the pinned
@@ -40,9 +40,17 @@ OUT="$WORK/out-$TARGET"
 rm -rf "$SRC" "$OUT" && mkdir -p "$SRC" "$OUT"
 tar -xf "$TARBALL" -C "$SRC" --strip-components 1
 
-COMMON="--disable-autodetect --enable-zlib \
+COMMON="--disable-everything --disable-autodetect --enable-zlib \
   --disable-gpl --disable-nonfree --disable-shared --enable-static \
-  --disable-doc --disable-debug --disable-ffplay --enable-ffmpeg --enable-ffprobe"
+  --disable-doc --disable-debug --disable-ffplay --disable-ffprobe \
+  --disable-avdevice \
+  --enable-ffmpeg \
+  --enable-protocol=file,pipe,crypto,http,https,tcp,tls,data,concat \
+  --enable-demuxer=mov,matroska,mpegts,hls,flv,ogg,mp3,aac,flac,wav,image2,mjpeg,png_pipe,webp_pipe,srt,webvtt,ass,concat,ffmetadata,avi \
+  --enable-muxer=mp4,mov,ipod,matroska,webm,mpegts,flv,ogg,opus,adts,mp3,flac,wav,ffmetadata,null,srt,webvtt,ass \
+  --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,av1_metadata,vp9_superframe,vp9_superframe_split,vp9_raw_reorder,h264_metadata,hevc_metadata,extract_extradata,dump_extra,null \
+  --enable-parser=h264,hevc,av1,vp8,vp9,aac,aac_latm,mpegaudio,opus,vorbis,flac,ac3,eac3,mpeg4video,mpegvideo \
+  --enable-decoder=h264,hevc,vp8,vp9,av1,aac,aac_latm,mp3,opus,vorbis,flac,ac3,eac3"
 
 case "$TARGET" in
   arm64)
@@ -85,14 +93,15 @@ case "$TARGET" in
     ;;
 esac
 
-# The licence policy, checked on the configured build (the binaries may not run here).
-for flag in GPL NONFREE; do
+# The licence policy and program targets, checked on the configured build.
+for flag in GPL NONFREE FFPROBE; do
   grep -q "^#define CONFIG_$flag 0$" config.h || { echo "CONFIG_$flag is not 0" >&2; exit 1; }
 done
+grep -q "^#define CONFIG_FFMPEG 1$" config.h || { echo "CONFIG_FFMPEG is not 1" >&2; exit 1; }
 
-make -j"$(jobs)" "ffmpeg$EXE" "ffprobe$EXE" >/dev/null
-cp "ffmpeg$EXE" "ffprobe$EXE" "$OUT/"
-$STRIP "$OUT/ffmpeg$EXE" "$OUT/ffprobe$EXE"
+make -j"$(jobs)" "ffmpeg$EXE" >/dev/null
+cp "ffmpeg$EXE" "$OUT/"
+$STRIP "$OUT/ffmpeg$EXE"
 # Licence texts shipped with the binaries.
 cp COPYING.LGPLv2.1 LICENSE.md "$OUT/"
 
@@ -101,7 +110,7 @@ if [ "$TARGET" = windows-x86_64 ]; then
   # The mingw-w64 start-up code and C runtime glue are linked into the programs.
   cp /usr/share/doc/mingw-w64-x86-64-dev/copyright "$OUT/mingw-w64-runtime-COPYING.txt"
   # Only Windows' own DLLs may be needed: nothing from the toolchain (libgcc, winpthread).
-  DLLS=$(${CROSS}objdump -p "$OUT/ffmpeg.exe" "$OUT/ffprobe.exe" | sed -n 's/^\s*DLL Name: //p' | tr 'A-Z' 'a-z' | sort -u)
+  DLLS=$(${CROSS}objdump -p "$OUT/ffmpeg.exe" | sed -n 's/^\s*DLL Name: //p' | tr 'A-Z' 'a-z' | sort -u)
   echo "$DLLS" | sed 's/^/imports: /'
   if echo "$DLLS" | grep -Eq 'libgcc|libwinpthread|libstdc|libz|zlib'; then
     echo "a toolchain DLL is needed at run time" >&2

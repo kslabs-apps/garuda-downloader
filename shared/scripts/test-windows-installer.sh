@@ -69,17 +69,16 @@ echo "install: $SETUP /S"
 "$SETUP" /S
 [ -d "$DIR" ] || fail "nothing installed in $DIR"
 ls "$DIR"
-EXE=$(find "$DIR" -maxdepth 1 -iname '*.exe' ! -iname 'uninstall.exe' ! -iname 'ffmpeg.exe' ! -iname 'ffprobe.exe' ! -iname 'deno.exe' | head -1)
+EXE=$(find "$DIR" -maxdepth 1 -iname '*.exe' ! -iname 'uninstall.exe' ! -iname 'ffmpeg.exe' ! -iname 'qjs.exe' | head -1)
 [ -n "$EXE" ] || fail "no app program in $DIR"
 
 # Licences and bundled programs.
-for f in yt-dlp-LICENSE.txt ffmpeg-COPYING.LGPLv2.1 ffmpeg-LICENSE.md ffmpeg-SOURCE.txt deno-LICENSE.md deno-THIRD-PARTY.txt zlib-LICENSE.txt mingw-w64-runtime-COPYING.txt; do
+for f in yt-dlp-LICENSE.txt ffmpeg-COPYING.LGPLv2.1 ffmpeg-LICENSE.md ffmpeg-SOURCE.txt quickjs-LICENSE.txt zlib-LICENSE.txt mingw-w64-runtime-COPYING.txt; do
   [ -s "$DIR/licenses/$f" ] || fail "missing licence file: $f"
 done
 [ -s "$DIR/yt-dlp/_internal/THIRD_PARTY_LICENSES.txt" ] || fail "missing yt-dlp THIRD_PARTY_LICENSES.txt"
 "$DIR/ffmpeg.exe" -hide_banner -version | head -1
-"$DIR/ffprobe.exe" -hide_banner -version | head -1
-"$DIR/deno.exe" --version | head -1
+"$DIR/qjs.exe" --version | head -1
 "$DIR/yt-dlp/yt-dlp.exe" --version
 
 # The installer's hook registered the host with Chrome and Edge for this copy.

@@ -397,7 +397,7 @@ fn dismiss_rolled_back(u: Updates<'_>) -> appupdate::View {
     u.dismiss_rolled_back()
 }
 
-/// Where the bundled programs are: deno, ffmpeg and ffprobe next to the app executable
+/// Where the bundled programs are: qjs and ffmpeg next to the app executable
 /// (Tauri `externalBin`), yt-dlp's folder in the resources.
 fn video_tools(app: &tauri::App, data: &std::path::Path) -> Option<video::Tools> {
     let exe = std::env::current_exe().ok()?;
