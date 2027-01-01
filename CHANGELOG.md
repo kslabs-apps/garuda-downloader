@@ -4,10 +4,19 @@ All notable changes to Garuda Downloader (formerly KS Download Manager). The lay
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-01
+
 ### Changed
 
-- **Smaller Mac download:** the macOS disk image is about 45% smaller (127 MB → about 69 MB in our measurement). The bundled yt-dlp now carries only its Apple silicon code, without the unused copy of Python, and the image uses stronger (LZMA) compression. Nothing changes in how the app works.
+- **Smaller Mac download:** the macOS disk image is 45.5% smaller (127 MB → about 69 MB in our measurement). The bundled yt-dlp now carries only its Apple silicon code, spare copies of Python are removed during build, signing, and yt-dlp updates, and the disk image uses stronger (LZMA) compression. Nothing changes in how the app works.
+- **More reliable updates:** the app updater now uses the shared update engine and downloader, and yt-dlp updates resolve directly by redirect.
+- **Less idle work:** the app sleeps its progress timer when nothing is downloading, and release builds use thin LTO for leaner binaries.
 - Moved `ks-utility` to `v0.42.1`.
+
+### Fixed
+
+- **Gentler on servers:** download throttling now updates its connection backoff when a request retires, so the app backs off reliably when a server asks it to slow down.
+- **Chrome extension version tracking:** reads the latest extension version from a successful `updates.json` response even when the desktop app is already up to date.
 
 ## [0.8.0] - 2026-12-20
 
