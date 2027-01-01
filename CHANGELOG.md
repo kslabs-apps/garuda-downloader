@@ -4,6 +4,11 @@ All notable changes to Garuda Downloader (formerly KS Download Manager). The lay
 
 ## [Unreleased]
 
+### Changed
+
+- **Smaller Mac download:** the macOS disk image is about 45% smaller (127 MB → about 69 MB in our measurement). The bundled yt-dlp now carries only its Apple silicon code, without the unused copy of Python, and the image uses stronger (LZMA) compression. Nothing changes in how the app works.
+- Moved `ks-utility` to `v0.42.1`.
+
 ## [0.8.0] - 2026-12-20
 
 ### Changed

@@ -14,6 +14,8 @@ trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/$NAME.app"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"
-hdiutil create -quiet -volname "$NAME" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
+# ULMO (LZMA) is the smallest read-only format hdiutil makes; it opens on macOS 10.15 and
+# later, and this app needs macOS 11 on Apple silicon anyway (specs/size-audit-090.md).
+hdiutil create -quiet -volname "$NAME" -srcfolder "$STAGE" -fs HFS+ -format ULMO -ov "$DMG"
 hdiutil verify -quiet "$DMG"
 echo "dmg: $DMG"
