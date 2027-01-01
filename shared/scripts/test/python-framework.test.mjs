@@ -22,7 +22,7 @@ function makeFakeYtDlpLayout(ytDir) {
 }
 
 test("sidecars.mjs prunes _internal/Python.framework on macOS and preserves runtime files", () => {
-  assert.match(sidecarsSrc, /if\s*\(!windows\)\s*pruneMacosPythonFramework\(join\(out,\s*"yt-dlp"\)\)/);
+  assert.match(sidecarsSrc, /if\s*\(!windows\)\s*\{?\s*pruneMacosPythonFramework\(join\(out,\s*"yt-dlp"\)\)/);
 
   const dir = mkdtempSync(join(tmpdir(), "ks-sidecars-prune-"));
   try {

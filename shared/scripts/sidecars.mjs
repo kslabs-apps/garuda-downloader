@@ -14,7 +14,7 @@
 // are skipped while their stamp file matches the pinned hash.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,6 +24,54 @@ import { fileURLToPath } from "node:url";
  */
 export function pruneMacosPythonFramework(ytDlpDir) {
   rmSync(join(ytDlpDir, "_internal", "Python.framework"), { recursive: true, force: true });
+}
+
+/**
+ * True when the file starts with a Mach-O universal ("fat") header. Java class files share
+ * the 0xCAFEBABE magic, so the slice count must also be small (a class file has its version
+ * number, 45 or more, there).
+ */
+export function isFatMachO(file) {
+  const fd = openSync(file, "r");
+  try {
+    const head = Buffer.alloc(8);
+    if (readSync(fd, head, 0, 8, 0) < 8) return false;
+    const magic = head.readUInt32BE(0);
+    if (magic !== 0xcafebabe && magic !== 0xcafebabf) return false;
+    const slices = head.readUInt32BE(4);
+    return slices > 0 && slices < 20;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Keeps only the arm64 slice of every universal Mach-O file in an unpacked macOS yt-dlp
+ * folder (the app is Apple silicon only; upstream ships universal2 builds, about 35 MB of
+ * x86_64 code). Symbolic links are left alone, file modes are kept, and a universal file
+ * without an arm64 slice stops the build. `lipo` is injectable for tests. Idempotent:
+ * thinned files are no longer fat. Returns the number of files thinned.
+ */
+export function thinMacosUniversal(ytDlpDir, lipo = (args) => execFileSync("lipo", args, { encoding: "utf8" })) {
+  let thinned = 0;
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile() && isFatMachO(path)) {
+        const archs = lipo(["-archs", path]).trim().split(/\s+/);
+        if (!archs.includes("arm64")) throw new Error(`${path}: universal file without an arm64 slice (${archs.join(" ")})`);
+        const tmp = `${path}.arm64-thin`;
+        lipo(["-thin", "arm64", path, "-output", tmp]);
+        const { mode } = statSync(path);
+        renameSync(tmp, path);
+        chmodSync(path, mode);
+        thinned += 1;
+      }
+    }
+  };
+  walk(ytDlpDir);
+  return thinned;
 }
 
 async function main() {
@@ -85,7 +133,10 @@ const mark = (name, hash) => writeFileSync(stamp(name), hash);
     const zip = await fetchPinned(pin.url, pin.sha256, windows ? `yt-dlp_win-${version}.zip` : `yt-dlp_macos-${version}.zip`);
     rmSync(join(out, "yt-dlp"), { recursive: true, force: true });
     unzip(zip, join(out, "yt-dlp"));
-    if (!windows) pruneMacosPythonFramework(join(out, "yt-dlp"));
+    if (!windows) {
+      pruneMacosPythonFramework(join(out, "yt-dlp"));
+      console.log(`yt-dlp: ${thinMacosUniversal(join(out, "yt-dlp"))} universal files thinned to arm64`);
+    }
     await fetchTo(`https://raw.githubusercontent.com/yt-dlp/yt-dlp/${version}/LICENSE`, join(licences, "yt-dlp-LICENSE.txt"));
     mark("yt-dlp", pin.sha256);
   }

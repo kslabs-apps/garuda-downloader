@@ -20,9 +20,25 @@ YT="$APP/Contents/Resources/yt-dlp"
 # PyInstaller ships a duplicate Python.framework alongside _internal/Python; it is never
 # loaded at run time and is not a well-formed bundle for codesign or notarisation.
 rm -rf "$YT/_internal/Python.framework"
+# The app is Apple silicon only: keep just the arm64 slice of any universal file that is
+# still there (scripts/sidecars.mjs thins them already; this covers an older binaries/
+# folder). A universal file without arm64 stops the script.
+thin() {
+  ARCHS=$(lipo -archs "$1" 2>/dev/null) || return 0
+  case " $ARCHS " in
+    *" arm64 "*) [ "$ARCHS" = arm64 ] || { lipo -thin arm64 "$1" -output "$1.arm64-thin" && mv -f "$1.arm64-thin" "$1"; } ;;
+    *) echo "no arm64 slice: $1 ($ARCHS)" >&2; return 1 ;;
+  esac
+}
 # Every Mach-O file in it (Python, its extension modules and libraries), each as a plain
 # file. Then the yt-dlp program itself.
 LIST=$(mktemp)
+find "$YT" -type f -print > "$LIST"
+while IFS= read -r f; do
+  if file -b "$f" | grep -q "^Mach-O"; then
+    thin "$f" || { rm -f "$LIST"; exit 1; }
+  fi
+done < "$LIST"
 find "$YT" -type f ! -name yt-dlp_macos -print > "$LIST"
 UNSIGNED=0
 while IFS= read -r f; do
