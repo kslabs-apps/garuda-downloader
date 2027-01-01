@@ -4,6 +4,15 @@ All notable changes to Garuda Downloader (formerly KS Download Manager). The lay
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-01
+
+### Changed
+- **Dramatically smaller Mac download (`70.7 MB -> 27.7 MB`, `-60.9%` vs v0.9.0, `-78.2%` vs v0.8.0):** macOS ULMO disk image is now 27.7 MB.
+- **Replaced Deno with `quickjs-ng v0.19.0`:** JavaScript runtime sidecar shrank from `81.5 MB -> 1.41 MB`.
+- **Replaced `ffprobe` with `ks_utility::media::probe_file`:** removed the `22.4 MB` `ffprobe` sidecar (`22.4 MB -> 0 MB`).
+- **Mux-only LGPL static `ffmpeg`:** replaced the full `22.6 MB` binary with a lean `7.40 MB` mux-only LGPL static build.
+- **Bumped `ks-utility` pin to `v0.43.0`.**
+
 ## [0.9.0] - 2027-01-01
 
 ### Changed
