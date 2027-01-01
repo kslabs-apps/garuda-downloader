@@ -684,11 +684,9 @@ impl Manager {
                 .find(|r| r.status == Status::Finished && r.category == Category::Video && !r.media_read)
                 .map(|r| (r.id, r.path.clone()));
             let Some((id, path)) = next else { return };
-            // Without the bundled programs nothing is marked: read at a later start.
-            let Ok(tools) = self.video_tools() else { return };
             // Only a real file: never a link or a folder that took its name.
             let there = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
-            let media = if there { media::read(&tools.ffprobe(), &path).await } else { None };
+            let media = if there { media::read(&path).await } else { None };
             let changed = {
                 let mut inner = self.lock();
                 let record = inner.records.iter_mut().find(|r| r.id == id && r.path == path);
@@ -3425,22 +3423,17 @@ mod tests {
         VideoInfo { qualities: vec![Quality { height: h, width: None, size: None }], ..two_qualities() }
     }
 
-    /// QB1, QB2: each finished video is read once; a missing file gets nothing.
-    #[cfg(unix)]
+    /// QB1, QB2: each finished video is read once using pure-Rust media probe; missing and
+    /// unsupported containers (.ts, .flv) record None gracefully without failing.
     #[tokio::test]
     async fn finished_videos_are_read_once_for_their_quality() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir();
-        // A stand-in ffprobe that counts its runs.
-        let probe = dir.join("ffprobe");
-        let runs = dir.join("runs");
-        let script = format!(
-            "#!/bin/sh\necho x >> '{}'\necho '{{\"streams\":[{{\"codec_type\":\"video\",\"codec_name\":\"h264\",\"width\":1920,\"height\":1080}}]}}'\n",
-            runs.display()
-        );
-        std::fs::write(&probe, script).unwrap();
-        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(dir.join("there.mp4"), b"v").unwrap();
+        std::fs::write(dir.join("there.mp4"), media::test_util::minimal_mp4(1920, 1080, b"avc1", Some(b"mp4a"))).unwrap();
+        let mut ts = vec![0u8; 188 * 3];
+        ts[0] = 0x47;
+        ts[188] = 0x47;
+        ts[376] = 0x47;
+        std::fs::write(dir.join("stream.ts"), &ts).unwrap();
         std::fs::write(dir.join("song.mp3"), b"a").unwrap();
         let video = |id, name: &str, status| Record { category: Category::Video, ..record(id, &dir, name, status) };
         let records = [
@@ -3448,18 +3441,15 @@ mod tests {
             video(2, "gone.mp4", Status::Finished),
             video(3, "unfinished.mp4", Status::Paused),
             Record { category: Category::Audio, ..record(4, &dir, "song.mp3", Status::Finished) },
+            video(5, "stream.ts", Status::Finished),
         ];
         let (m, _) = manager(&dir, &records);
-        // Without the programs nothing is marked.
-        m.read_media().await;
-        assert!(!get(&m, 1).media_read);
-        m.set_video_tools(Arc::new(Tools::new(&dir, &dir, &dir.join("data"))));
         m.read_media().await;
         m.read_media().await;
         assert_eq!(get(&m, 1).media.map(|v| (v.width, v.height)), Some((1920, 1080)));
         assert_eq!((get(&m, 2).media, get(&m, 2).media_read), (None, true));
         assert!(!get(&m, 3).media_read && !get(&m, 4).media_read);
-        assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 1, "one run, for the one file there");
+        assert_eq!((get(&m, 5).media, get(&m, 5).media_read), (None, true));
         // Kept over a restart.
         assert!(store::load(&store::path(&dir.join("data")))[0].media.is_some());
         std::fs::remove_dir_all(&dir).unwrap();

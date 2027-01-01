@@ -39,9 +39,8 @@
       "icons/icon.ico"
     ],
     "externalBin": [
-      "binaries/deno",
-      "binaries/ffmpeg",
-      "binaries/ffprobe"
+      "binaries/qjs",
+      "binaries/ffmpeg"
     ],
     "resources": {
       "binaries/yt-dlp/": "yt-dlp/",

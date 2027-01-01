@@ -1,5 +1,5 @@
 //! Video downloads through yt-dlp (specs/video-playlists.md). yt-dlp is a bundled,
-//! unmodified program run as a child process; ffmpeg joins the streams and Deno runs the
+//! unmodified program run as a child process; ffmpeg joins the streams and QuickJS runs the
 //! JavaScript some sites need. This module builds the command lines, reads yt-dlp's
 //! output, and stops it. Nothing here touches the user's folder except through the temp
 //! folder the manager gives it.
@@ -31,15 +31,15 @@ const YTDLP_EXE: &str = "yt-dlp.exe";
 #[cfg(not(target_os = "windows"))]
 const YTDLP_EXE: &str = "yt-dlp_macos";
 #[cfg(target_os = "windows")]
-const DENO_EXE: &str = "deno.exe";
+const QJS_EXE: &str = "qjs.exe";
 #[cfg(not(target_os = "windows"))]
-const DENO_EXE: &str = "deno";
+const QJS_EXE: &str = "qjs";
 
 /// Where the bundled programs are. yt-dlp can be replaced at run time by a newer copy
 /// in the app data folder ("Update video component").
 pub struct Tools {
     ytdlp: Mutex<PathBuf>,
-    deno: PathBuf,
+    quickjs: PathBuf,
     ffmpeg_dir: PathBuf,
     cache: PathBuf,
     /// `<app data>/video-component`: updated copies of yt-dlp.
@@ -51,7 +51,7 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// `programs`: the folder with deno, ffmpeg and ffprobe (next to the app executable);
+    /// `programs`: the folder with qjs and ffmpeg (next to the app executable);
     /// `resources`: the app's resource folder, holding `yt-dlp/`; `data`: app data.
     pub fn new(programs: &Path, resources: &Path, data: &Path) -> Self {
         let bundled = resources.join("yt-dlp").join(YTDLP_EXE);
@@ -59,7 +59,7 @@ impl Tools {
         let ytdlp = crate::component::current(&component_dir).unwrap_or(bundled);
         Self {
             ytdlp: Mutex::new(ytdlp),
-            deno: programs.join(DENO_EXE),
+            quickjs: programs.join(QJS_EXE),
             ffmpeg_dir: programs.to_path_buf(),
             cache: data.join("yt-dlp-cache"),
             component_dir,
@@ -98,10 +98,10 @@ impl Tools {
     }
 
     /// The arguments every run gets: no user config, plugins or downloaded components, our
-    /// own ffmpeg, Deno and cache, named site extractors only, never a whole playlist.
+    /// own ffmpeg, QuickJS and cache, named site extractors only, never a whole playlist.
     pub fn base_args(&self) -> Vec<OsString> {
-        let mut deno = OsString::from("deno:");
-        deno.push(&self.deno);
+        let mut quickjs = OsString::from("quickjs:");
+        quickjs.push(&self.quickjs);
         let mut a: Vec<OsString> = [
             "--ignore-config",
             "--no-plugin-dirs",
@@ -116,7 +116,7 @@ impl Tools {
         .iter()
         .map(OsString::from)
         .collect();
-        a.extend([OsString::from("--js-runtimes"), deno]);
+        a.extend([OsString::from("--js-runtimes"), quickjs]);
         a.extend([OsString::from("--ffmpeg-location"), self.ffmpeg_dir.clone().into_os_string()]);
         a.extend([OsString::from("--cache-dir"), self.cache.clone().into_os_string()]);
         a
@@ -135,11 +135,6 @@ impl Tools {
         };
         let sort = if self.prefer_mp4() { "res,fps,vcodec:h264,acodec:aac,br" } else { "res,fps,br" };
         ["-f", &format, "-S", sort, "--merge-output-format", "mp4/mkv"].iter().map(OsString::from).collect()
-    }
-
-    /// The bundled ffprobe.
-    pub fn ffprobe(&self) -> PathBuf {
-        self.ffmpeg_dir.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" })
     }
 
     fn command(&self, args: Vec<OsString>, url: &str) -> Command {
@@ -248,8 +243,8 @@ impl Tools {
         if !status.success() {
             return Err(if height.is_some() && format_missing(&stderr) { VideoError::QualityGone } else { classify(&stderr) });
         }
-        // yt-dlp carries on with fewer formats when Deno fails; that is a quiet drop in
-        // quality, which the spec does not allow.
+        // yt-dlp carries on with fewer formats when the JS runtime fails; that is a quiet
+        // drop in quality, which the spec does not allow.
         if let Some(e) = runtime_failure(&stderr) {
             return Err(e);
         }
@@ -271,7 +266,7 @@ impl Tools {
 }
 
 /// Puts the child in its own process group, so stopping it also stops what it started
-/// (ffmpeg, Deno).
+/// (ffmpeg, QuickJS).
 #[cfg(unix)]
 fn own_group(c: &mut Command) {
     c.process_group(0);
@@ -349,12 +344,12 @@ async fn read_all(r: impl AsyncRead + Unpin) -> String {
 /// Marks a JavaScript-runtime failure kept from anywhere in stderr.
 const RUNTIME_FAILED: &str = "KSDM-RUNTIME-FAILED";
 
-/// Marks the case where Deno ran and the solving script itself crashed.
+/// Marks the case where QuickJS ran and the solving script itself crashed.
 const SOLVER_FAILED: &str = "KSDM-SOLVER-FAILED";
 
-/// The failure when yt-dlp reported that a site's challenge was not solved with Deno. A
+/// The failure when yt-dlp reported that a site's challenge was not solved with QuickJS. A
 /// script that ran and crashed means the site changed and this yt-dlp is out of date (the
-/// update is offered); otherwise Deno itself did not run.
+/// update is offered); otherwise QuickJS itself did not run.
 fn runtime_failure(stderr: &str) -> Option<VideoError> {
     let has = |mark| stderr.lines().any(|l| l == mark);
     if has(SOLVER_FAILED) {
@@ -365,7 +360,7 @@ fn runtime_failure(stderr: &str) -> Option<VideoError> {
 }
 
 /// The last 40 lines of stderr, enough to find yt-dlp's `ERROR:` line, plus a marker line
-/// when Deno failed anywhere in the run.
+/// when QuickJS failed anywhere in the run.
 async fn last_lines(r: impl AsyncRead + Unpin) -> String {
     let mut lines = BufReader::new(r).lines();
     let mut keep = std::collections::VecDeque::new();
@@ -597,7 +592,7 @@ pub enum VideoError {
     Live,
     /// The chosen height is not offered any more.
     QualityGone,
-    /// Deno, which yt-dlp needs for some sites, did not run.
+    /// QuickJS, which yt-dlp needs for some sites, did not run.
     Runtime,
     Timeout,
     /// yt-dlp could not be started at all (missing or blocked program).
@@ -749,7 +744,7 @@ mod tests {
         }
         let after = |f: &str| a.iter().position(|x| x == f).map(|i| a[i + 1].clone());
         // Built with the same join as the code, so it is exact on every system.
-        assert_eq!(after("--js-runtimes").unwrap(), format!("deno:{}", Path::new("/app/MacOS").join(DENO_EXE).display()));
+        assert_eq!(after("--js-runtimes").unwrap(), format!("quickjs:{}", Path::new("/app/MacOS").join(QJS_EXE).display()));
         assert_eq!(after("--ffmpeg-location").unwrap(), "/app/MacOS");
         assert_eq!(after("--cache-dir").unwrap(), Path::new("/data").join("yt-dlp-cache").to_string_lossy());
         assert_eq!(after("--ies").unwrap(), "default,-generic", "the generic extractor is off");
@@ -807,12 +802,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_failing_javascript_runtime_is_noticed() {
-        let err = b"[youtube] x: Downloading\nWARNING: [youtube] [jsc] Error solving n challenge request using \"deno\" provider\n[info] x: Downloading 1 format(s)\n";
+        let err = b"[youtube] x: Downloading\nWARNING: [youtube] [jsc] Error solving n challenge request using \"quickjs\" provider\n[info] x: Downloading 1 format(s)\n";
         let text = last_lines(&err[..]).await;
         assert_eq!(runtime_failure(&text), Some(VideoError::Runtime));
         assert_eq!(runtime_failure(&last_lines(&b"WARNING: other\n"[..]).await), None);
-        // As seen with an out-of-date yt-dlp: Deno ran, the solver script crashed.
-        let err = b"WARNING: [youtube] [jsc] Error solving n challenge request using \"deno\" provider: Error running deno process (returncode: 1): error: Uncaught (in promise) TypeError: a.addOnDisposeCallback is not a function\n";
+        // As seen with an out-of-date yt-dlp: the runtime ran, the solver script crashed.
+        let err = b"WARNING: [youtube] [jsc] Error solving n challenge request using \"quickjs\" provider: Error running quickjs process (returncode: 1): error: Uncaught (in promise) TypeError: a.addOnDisposeCallback is not a function\n";
         assert!(matches!(runtime_failure(&last_lines(&err[..]).await), Some(VideoError::Outdated(_))), "offers the update");
     }
 

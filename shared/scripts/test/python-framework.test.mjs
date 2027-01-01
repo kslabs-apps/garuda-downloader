@@ -57,9 +57,8 @@ test("sign-macos.sh removes _internal/Python.framework unconditionally for ad-ho
       const macos = join(app, "Contents", "MacOS");
       makeFakeYtDlpLayout(yt);
       mkdirSync(macos, { recursive: true });
-      writeFileSync(join(macos, "deno"), "bin");
+      writeFileSync(join(macos, "qjs"), "bin");
       writeFileSync(join(macos, "ffmpeg"), "bin");
-      writeFileSync(join(macos, "ffprobe"), "bin");
 
       const out = execFileSync("sh", [signScript, app, identity], { env, encoding: "utf8" });
       assert.equal(existsSync(join(yt, "_internal", "Python.framework")), false);

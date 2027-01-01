@@ -1,6 +1,7 @@
 // Fetches, checks and lays out the programs the app bundles (specs/video-playlists.md,
-// "Bundled programs"): yt-dlp (official release, unmodified), Deno (official release)
-// and ffmpeg/ffprobe (built from the pinned source by scripts/build-ffmpeg.sh).
+// "Bundled programs"): yt-dlp (official release, unmodified), QuickJS (quickjs-ng
+// official release) and mux-only ffmpeg (built from the pinned source by
+// scripts/build-ffmpeg.sh).
 //
 //   node scripts/sidecars.mjs [target-triple] [--ffmpeg-from <dir>]   (default: this Mac's)
 //
@@ -142,26 +143,22 @@ const mark = (name, hash) => writeFileSync(stamp(name), hash);
   }
 }
 
-// Deno: the JavaScript runtime yt-dlp needs for YouTube.
+// QuickJS (quickjs-ng): the lightweight JavaScript interpreter yt-dlp uses for YouTube.
 {
-  const { version } = pins.deno;
-  const pin = pins.deno[triple];
-  if (!done(`deno-${triple}`, pin.sha256)) {
-    const zip = await fetchPinned(pin.url, pin.sha256, `deno-${version}-${triple}.zip`);
-    const tmp = join(cache, `deno-${triple}`);
-    rmSync(tmp, { recursive: true, force: true });
-    unzip(zip, tmp);
-    copyFileSync(join(tmp, `deno${exe}`), join(out, `deno-${triple}${exe}`));
-    // Deno's own licence, and the list of the Rust crates built into it at this tag.
-    const raw = `https://raw.githubusercontent.com/denoland/deno/v${version}`;
-    await fetchTo(`${raw}/LICENSE.md`, join(licences, "deno-LICENSE.md"));
-    // Licence texts of everything Deno is built from (scripts/deno-notices.mjs).
-    execFileSync("node", [join(root, "scripts/deno-notices.mjs"), version, join(licences, "deno-THIRD-PARTY.txt")], { stdio: "inherit" });
-    mark(`deno-${triple}`, pin.sha256);
+  const { version, license } = pins.quickjs;
+  const pin = pins.quickjs[triple];
+  if (!done(`quickjs-${triple}`, pin.sha256)) {
+    const bin = await fetchPinned(pin.url, pin.sha256, `qjs-${version}-${triple}${exe}`);
+    const dest = join(out, `qjs-${triple}${exe}`);
+    copyFileSync(bin, dest);
+    if (!windows) chmodSync(dest, 0o755);
+    const lic = await fetchPinned(license.url, license.sha256, `quickjs-${version}-LICENSE.txt`);
+    copyFileSync(lic, join(licences, "quickjs-LICENSE.txt"));
+    mark(`quickjs-${triple}`, pin.sha256);
   }
 }
 
-// ffmpeg + ffprobe, LGPL, built from the pinned source tarball. With --ffmpeg-from the
+// ffmpeg (mux-only, LGPL), built from the pinned source tarball. With --ffmpeg-from the
 // folder is copied every time (no stamp): it is a fresh build output each run.
 {
   const { version, source, sha256: hash } = pins.ffmpeg;
@@ -174,7 +171,7 @@ const mark = (name, hash) => writeFileSync(stamp(name), hash);
       execFileSync(join(root, "scripts/build-ffmpeg.sh"), [work, arch], { stdio: "inherit" });
       built = join(work, `out-${arch}`);
     }
-    for (const tool of ["ffmpeg", "ffprobe"]) copyFileSync(join(built, `${tool}${exe}`), join(out, `${tool}-${triple}${exe}`));
+    copyFileSync(join(built, `ffmpeg${exe}`), join(out, `ffmpeg-${triple}${exe}`));
     copyFileSync(join(built, "COPYING.LGPLv2.1"), join(licences, "ffmpeg-COPYING.LGPLv2.1"));
     copyFileSync(join(built, "LICENSE.md"), join(licences, "ffmpeg-LICENSE.md"));
     let text =

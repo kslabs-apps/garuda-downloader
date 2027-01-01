@@ -208,7 +208,7 @@ jobs:
       - name: Bundled programs' cache key
         id: sidecars
         if: needs.check.outputs.variant == 'dev'
-        run: echo "build=$( (jq -c '[.ffmpeg, .zlib]' src-tauri/sidecars.json; cat scripts/build-ffmpeg.sh scripts/sidecars.mjs scripts/deno-notices.mjs) | shasum -a 256 | cut -c1-24)" >> "$GITHUB_OUTPUT"
+        run: echo "build=$( (jq -c '[.ffmpeg, .zlib]' src-tauri/sidecars.json; cat scripts/build-ffmpeg.sh scripts/sidecars.mjs) | shasum -a 256 | cut -c1-24)" >> "$GITHUB_OUTPUT"
       - name: Cache bundled programs (DEV)
         if: needs.check.outputs.variant == 'dev'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -252,17 +252,15 @@ jobs:
       - name: Licence files are in the app
         run: |
           L="$KSDM_APP/Contents/Resources/licenses"
-          for f in yt-dlp-LICENSE.txt ffmpeg-COPYING.LGPLv2.1 ffmpeg-LICENSE.md ffmpeg-SOURCE.txt deno-LICENSE.md deno-THIRD-PARTY.txt; do
+          for f in yt-dlp-LICENSE.txt ffmpeg-COPYING.LGPLv2.1 ffmpeg-LICENSE.md ffmpeg-SOURCE.txt quickjs-LICENSE.txt; do
             [ -s "$L/$f" ] || { echo "::error::missing licence file: $f"; exit 1; }
           done
           [ -s "$KSDM_APP/Contents/Resources/yt-dlp/_internal/THIRD_PARTY_LICENSES.txt" ] || { echo "::error::missing yt-dlp THIRD_PARTY_LICENSES.txt"; exit 1; }
-          grep -q "Standard licence texts" "$L/deno-THIRD-PARTY.txt" || { echo "::error::deno notices without the standard licence texts"; exit 1; }
       - name: Bundled programs run
         run: |
           M="$KSDM_APP/Contents/MacOS"
           "$M/ffmpeg" -hide_banner -version | head -1
-          "$M/ffprobe" -hide_banner -version | head -1
-          "$M/deno" --version | head -1
+          "$M/qjs" --version | head -1
           "$KSDM_APP/Contents/Resources/yt-dlp/yt-dlp_macos" --version
       - name: Import the Developer ID certificate
         if: steps.mode.outputs.mode == 'developer-id'
@@ -385,7 +383,7 @@ jobs:
           path: shared/release/
           if-no-files-found: error
 
-  # ffmpeg/ffprobe for Windows, cross-built on Linux (as in ci.yml).
+  # Mux-only ffmpeg for Windows, cross-built on Linux (as in ci.yml).
   ffmpeg-windows:
     needs: check
     if: contains(fromJSON('["all","windows"]'), needs.check.outputs.platform)

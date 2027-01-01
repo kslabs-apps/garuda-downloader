@@ -87,7 +87,7 @@ export function notes(changelog, version, platform, mac, { dev = false } = {}) {
   out += `### Checking the files\n\n`;
   out += `Each file has a build-provenance attestation: \`gh attestation verify <file> -R ${REPO} --signer-workflow ${SIGNER}\`.\n\n`;
   if (has("mac") || has("windows")) {
-    out += `The bundled ffmpeg and ffprobe are LGPL-2.1-or-later, built from ffmpeg ${FFMPEG.version}. Its exact source is attached as \`${FFMPEG.source.split("/").pop()}\` (from ${FFMPEG.source}, SHA-256 \`${FFMPEG.sha256}\`). The build details are in the app's \`licenses\` folder (\`ffmpeg-SOURCE.txt\`).\n\n`;
+    out += `The bundled ffmpeg is LGPL-2.1-or-later, built from ffmpeg ${FFMPEG.version}. Its exact source is attached as \`${FFMPEG.source.split("/").pop()}\` (from ${FFMPEG.source}, SHA-256 \`${FFMPEG.sha256}\`). The build details are in the app's \`licenses\` folder (\`ffmpeg-SOURCE.txt\`).\n\n`;
   }
   out += `The app looks for a new version once a day (a switch in Settings turns this off). Every version is published at https://github.com/${REPO}/releases.\n`;
   return out;
