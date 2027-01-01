@@ -71,19 +71,19 @@ Separate programs shipped inside the app, run as child processes, never linked. 
 
 | Program | Version | Licence | How it is obtained and checked | Used for |
 |---|---|---|---|---|
-| yt-dlp | 2026.11.23 (`yt-dlp_macos.zip`, unpacked build, universal) | Unlicense; bundled Python 3.14 (PSF-2.0) and libraries listed in its `_internal/THIRD_PARTY_LICENSES.txt` (shipped) | Official GitHub release, SHA-256 `43fc87fc…b63b` from the release's `SHA2-256SUMS`, unmodified | Reading video sites and fetching the streams |
-| ffmpeg, ffprobe | 9.1 | LGPL-2.1-or-later (no GPL or non-free parts; zlib and Secure Transport from the system) | Built by `shared/scripts/build-ffmpeg.sh` from the ffmpeg.org tarball, SHA-256 `1a4d394a…2433`; licence texts and source reference in `licenses/` | Joining video and audio, container fixes |
-| Deno | 2.9.8 | MIT; V8 (BSD-3-Clause), ICU (Unicode) and 1,048 Rust crates, with their licence texts in `licenses/deno-THIRD-PARTY.txt` (made by `shared/scripts/deno-notices.mjs`). 123 of the crates publish no licence file; for them the file gives the **standard text of each licence they declare** (SPDX license-list-data v3.29.0). Those texts come from the declared licence, not from the crate's own file, and the file says so | Official GitHub release for the target architecture, SHA-256 pinned per architecture | The JavaScript runtime yt-dlp needs for YouTube |
+| yt-dlp | 2026.11.23 (`yt-dlp_macos.zip`, unpacked build, thinned to `arm64` by `sidecars.mjs`) | Unlicense; bundled Python 3.14 (PSF-2.0) and libraries listed in its `_internal/THIRD_PARTY_LICENSES.txt` (shipped) | Official GitHub release, SHA-256 `43fc87fc…b63b` from the release's `SHA2-256SUMS`; `_internal/Python.framework` removed and fat Mach-O binaries thinned to `arm64` after hash check | Reading video sites and fetching the streams |
+| ffmpeg | 9.1 (mux-only, no `ffprobe`) | LGPL-2.1-or-later (no GPL or non-free parts; zlib and Secure Transport from the system) | Built by `shared/scripts/build-ffmpeg.sh` (`--disable-everything` + explicit allowlist: 0 encoders, 13 header decoders for HLS/MPEG-TS probing, 20 muxers, 21 demuxers) from the ffmpeg.org tarball, SHA-256 `1a4d394a…2433`; licence texts and source reference in `licenses/` | Joining video and audio, container remux and fixups (metadata probing uses pure-Rust `ks_utility::media::probe_file`) |
+| QuickJS (`quickjs-ng`) | 0.19.0 (`qjs-darwin-arm64`) | MIT (`licenses/quickjs-LICENSE.txt`, SHA-256 `96f73f9d…f171`) | Official GitHub release, SHA-256 `7d5cb645…e662` | Lightweight JavaScript interpreter yt-dlp uses for YouTube (no JIT / no `allow-jit` entitlement) |
 
 **Windows (beta, phase B of `docs/release-plan.md`).** Same versions and the same rules; only the files differ:
 
 | Program | Windows file | Licence | How it is obtained and checked |
 |---|---|---|---|
 | yt-dlp | `yt-dlp_win.zip` 2026.11.23 (unpacked build, x64), SHA-256 `82486098…7a5f` | As above; `_internal/THIRD_PARTY_LICENSES.txt` is shipped | Official GitHub release; the hash is listed in the same signed `SHA2-256SUMS` as the macOS file |
-| Deno | `deno-x86_64-pc-windows-msvc.zip` 2.9.8, SHA-256 `cba84b26…93bf` | As above | Official GitHub release, hash from its `.sha256sum` |
-| ffmpeg, ffprobe | 9.1, the same tarball | LGPL-2.1-or-later; zlib built in (below); Schannel (Windows' own TLS) | Cross-built on `ubuntu-24.04` by `shared/scripts/build-ffmpeg.sh … windows-x86_64` with Ubuntu's `mingw-w64` (the `-win32` compiler: Windows threads, no winpthreads) and `nasm`, statically; the script fails if the programs need any DLL from the toolchain. Toolchain versions are written into `licenses/ffmpeg-SOURCE.txt` |
-| zlib | 1.3.2, `zlib-1.3.2.tar.xz` from the GitHub release, SHA-256 `d7a06547…92f3` | Zlib (`licenses/zlib-LICENSE.txt`) | Linked into the Windows ffmpeg/ffprobe only (macOS uses the system copy). 1.3.2 rather than 1.4 (released 2026-11-05, two weeks old) |
-| mingw-w64 runtime | Ubuntu 24.04's `mingw-w64-x86-64-dev` | ZPL-2.1, public domain and others, as listed in the package's copyright file (shipped as `licenses/mingw-w64-runtime-COPYING.txt`) | Start-up code and C-runtime glue linked into the Windows ffmpeg/ffprobe by the compiler; libgcc is linked statically under the GCC Runtime Library Exception |
+| QuickJS (`quickjs-ng`) | `qjs-windows-x86_64.exe` 0.19.0, SHA-256 `b1315b12…628c` | MIT (`licenses/quickjs-LICENSE.txt`) | Official GitHub release, SHA-256 pinned from the GitHub release asset digest |
+| ffmpeg | 9.1, the same tarball (mux-only, no `ffprobe`) | LGPL-2.1-or-later; zlib built in (below); Schannel (Windows' own TLS) | Cross-built on `ubuntu-24.04` by `shared/scripts/build-ffmpeg.sh … windows-x86_64` with Ubuntu's `mingw-w64` (the `-win32` compiler: Windows threads, no winpthreads) and `nasm`, statically; the script fails if the program needs any DLL from the toolchain. Toolchain versions are written into `licenses/ffmpeg-SOURCE.txt` |
+| zlib | 1.3.2, `zlib-1.3.2.tar.xz` from the GitHub release, SHA-256 `d7a06547…92f3` | Zlib (`licenses/zlib-LICENSE.txt`) | Linked into the Windows ffmpeg only (macOS uses the system copy). 1.3.2 rather than 1.4 (released 2026-11-05, two weeks old) |
+| mingw-w64 runtime | Ubuntu 24.04's `mingw-w64-x86-64-dev` | ZPL-2.1, public domain and others, as listed in the package's copyright file (shipped as `licenses/mingw-w64-runtime-COPYING.txt`) | Start-up code and C-runtime glue linked into the Windows ffmpeg by the compiler; libgcc is linked statically under the GCC Runtime Library Exception |
 
 ### Publisher signatures (checked 2026-11-21 with GnuPG 2, installed as a development tool)
 
@@ -92,17 +92,17 @@ Separate programs shipped inside the app, run as child processes, never linked. 
 | yt-dlp 2026.11.23 (checked 2026-11-29) `SHA2-256SUMS` (lists our pinned `yt-dlp_macos.zip` hash `43fc87fc…b63b` and `yt-dlp_win.zip` hash `82486098…7a5f`) | `SHA2-256SUMS.sig` from the release | `AC0C BBE6 848D 6A87 3464 AF4E 57CF 6593 3B5A 7581`, "yt-dlp signing key", from `public.key` in the yt-dlp repository at that tag | Good signature |
 | ffmpeg 9.1 tarball (`1a4d394a…2433`) | `ffmpeg-9.1.tar.xz.asc` from ffmpeg.org | `FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8`, "FFmpeg release signing key", from https://ffmpeg.org/ffmpeg-devel.asc | Good signature |
 | zlib 1.3.2 tarball (`d7a06547…92f3`) | `zlib-1.3.2.tar.xz.asc` from the GitHub release | `5ED4 6A67 21D3 6558 7791 E2AA 783F CD8E 58BC AFBA`, "Mark Adler", from keys.openpgp.org | Good signature |
-| Deno 2.9.8 | none published (only `.sha256sum` files next to each zip) | — | Hash only; Deno's macOS binary is also signed and notarised by Deno Land (Team ID `2H4KBF436B`) before we re-sign it |
+| QuickJS (`quickjs-ng`) 0.19.0 | GitHub release asset SHA-256 digest (`qjs-darwin-arm64`, `qjs-windows-x86_64.exe`) | — | Hash only (pinned in `shared/src-tauri/sidecars.json`, incl. MIT `LICENSE`) |
 
 The keys were fetched from the publishers' own sites (trust on first use); GnuPG reports them as "not certified", which only means nobody in our keyring vouches for them. Compare the fingerprints above when repeating the check.
 
 **When a pin moves** (in a scratch folder, with its own keyring: `export GNUPGHOME=$(mktemp -d)`):
 1. yt-dlp: download `SHA2-256SUMS` and `SHA2-256SUMS.sig` from the new release and `public.key` from the repository at that tag; `gpg --import public.key`; `gpg --verify SHA2-256SUMS.sig SHA2-256SUMS` must say "Good signature" from the fingerprint above (or a key the yt-dlp maintainers announce); copy the `yt-dlp_macos.zip` line into `shared/src-tauri/sidecars.json`.
 2. ffmpeg: download the tarball and its `.asc`, `gpg --import ffmpeg-devel.asc`, `gpg --verify ffmpeg-<v>.tar.xz.asc ffmpeg-<v>.tar.xz`; then put `shasum -a 256` of the tarball in `sidecars.json`.
-3. Deno: take the hash from the release's `.sha256sum` files; rerun `shared/scripts/sidecars.mjs` (it regenerates Deno's licence file).
+3. QuickJS (`quickjs-ng`): take the asset SHA-256 digests and `LICENSE` SHA-256 from the new GitHub release and update `shared/src-tauri/sidecars.json`; rerun `shared/scripts/sidecars.mjs`.
 4. Record the new versions, fingerprints and results in this table.
 
-Size: about 252 MB for the arm64 app (yt-dlp folder 120 MB, Deno 80 MB, ffmpeg and ffprobe 45 MB).
+Size: about 63.6 MiB for the arm64 app (ULMO disk image 27.7 MB; `yt-dlp` folder ~46 MiB thinned to `arm64`, `ffmpeg` 7.0 MiB, `qjs` 1.3 MiB, app binary 11 MiB, `licenses/` 48 KiB).
 
 ## Build and release (GitHub Actions, not shipped)
 
@@ -116,5 +116,3 @@ Used only by `.github/workflows/ci.yml` and `release.yml`; nothing from them is 
 | actions/upload-artifact | v7.0.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | MIT | Passing built files between jobs |
 | actions/download-artifact | v8.0.2 | `9000827ccba6bdab643e8b6fd33ac0654aef8333` | MIT | Same |
 | actions/attest-build-provenance | v4.2.2 | `4d101475d8b20a2381f78447822ac1eab6504dd8` | MIT | Build-provenance attestations for every release file |
-
-Other release inputs: SPDX `license-list-data` v3.29.0 (commit `31ba1a50e5397e00a304dbadc76531740e89ee48`; standard licence texts; the repository has no licence file, and SPDX publishes the License List under CC-BY-3.0), used by `shared/scripts/deno-notices.mjs`.
