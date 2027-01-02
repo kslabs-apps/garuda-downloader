@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 
 use crate::control::{CancelToken, ConnectionRange, Progress, RangeSource};
 use crate::error::EngineError;
-use crate::http::{ContentRange, RequestHeaders, client, get_with, parse_content_range, parse_url};
+use crate::http::{ContentRange, RequestHeaders, client, get_following_redirects, parse_content_range, parse_url};
 use crate::limits::{Adaptive, ConnectionBudget, MIN_PER_CONNECTION, Permit, SpeedLimit};
 use crate::probe::{self, ProbeInfo, Validator};
 use crate::rangemap::{self, RangeMap};
@@ -865,15 +865,18 @@ async fn fetch(
     counter: &AtomicU64,
 ) -> Result<(), Failure> {
     let (first, last) = (range.start, range.end - 1);
-    let mut request = get_with(client, &ctx.url, &ctx.headers).header(RANGE, format!("bytes={first}-{last}"));
     let sent = ctx.if_range();
-    if let Some(v) = &sent {
-        // If the file changed, the server sends 200 and we restart rather than mix versions.
-        request = request.header(IF_RANGE, v);
-    }
     let t_request = Instant::now();
     crate::http::trace(|| format!("engine connection {id}: requesting bytes={first}-{last} from {}", ctx.url.host_str().unwrap_or("?")));
-    let mut response = request.send().await.map_err(EngineError::from)?;
+    let (mut response, _) = get_following_redirects(client, &ctx.url, &ctx.headers, |req| {
+        let req = req.header(RANGE, format!("bytes={first}-{last}"));
+        match &sent {
+            // If the file changed, the server sends 200 and we restart rather than mix versions.
+            Some(v) => req.header(IF_RANGE, v),
+            None => req,
+        }
+    })
+    .await?;
     crate::http::trace(|| format!("engine connection {id}: {} headers in {:?}", response.status(), t_request.elapsed()));
     match response.status() {
         StatusCode::PARTIAL_CONTENT => ctx.check_206(sent.as_deref(), response.headers())?,
@@ -1008,7 +1011,7 @@ async fn single_attempt(
     if size == Some(0) {
         return Ok(0); // nothing to fetch
     }
-    let response = get_with(client, url, headers).send().await.map_err(EngineError::from)?;
+    let (response, _) = get_following_redirects(client, url, headers, |req| req).await?;
     let status = response.status();
     // A plain GET must get the whole file: 206 here would be a partial body at offset 0.
     if status == StatusCode::PARTIAL_CONTENT {

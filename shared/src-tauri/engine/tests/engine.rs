@@ -1413,3 +1413,258 @@ async fn http_403_on_signed_redirect_refreshes_link_once_and_resumes() {
     assert_eq!(denied.origin_hits.load(Ordering::SeqCst), 2, "must re-probe original URL at most once");
     assert!(saved_state(&out2.0).await.is_some(), "partial map kept after refresh also returned 403");
 }
+
+/// Captures raw request headers received by a minimal local HTTP server.
+async fn start_cookie_capture_server(
+    handler: impl Fn(String, usize) -> Vec<u8> + Send + Sync + 'static,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let handler = std::sync::Arc::new(handler);
+    let seen_bg = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let seen = seen_bg.clone();
+            let hits = hits.clone();
+            let handler = handler.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let Ok(n) = stream.read(&mut buf).await else { return };
+                if n == 0 {
+                    return;
+                }
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let hit = hits.fetch_add(1, Ordering::SeqCst);
+                seen.lock().unwrap().push(head.clone());
+                let reply = handler(head, hit);
+                let _ = stream.write_all(&reply).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+fn has_cookie_header(raw_req: &str) -> bool {
+    raw_req.lines().any(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+}
+
+// issue: DM-034
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cookie_is_not_leaked_on_cross_port_redirect_in_probe_or_download() {
+    let payload: Vec<u8> = (0u32..4096).map(|i| (i % 251) as u8).collect();
+    let payload_target = payload.clone();
+    let (port2_base, port2_seen) = start_cookie_capture_server(move |req, _| {
+        let lower = req.to_ascii_lowercase();
+        if let Some(range) = lower.lines().find_map(|l| l.strip_prefix("range: bytes=")) {
+            let (a, b) = range.split_once('-').unwrap();
+            let first: usize = a.trim().parse().unwrap();
+            let last: usize = b.trim().parse::<usize>().unwrap().min(payload_target.len() - 1);
+            let part = &payload_target[first..=last];
+            let mut r = format!(
+                "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nETag: \"t1\"\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload_target.len(),
+                part.len()
+            )
+            .into_bytes();
+            r.extend_from_slice(part);
+            r
+        } else {
+            let mut r = format!(
+                "HTTP/1.1 200 OK\r\nETag: \"t1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload_target.len()
+            )
+            .into_bytes();
+            r.extend_from_slice(&payload_target);
+            r
+        }
+    })
+    .await;
+
+    let target_url = format!("{port2_base}/asset.bin");
+    let target_for_p1 = target_url.clone();
+    let (port1_base, port1_seen) = start_cookie_capture_server(move |_, _| {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {target_for_p1}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes()
+    })
+    .await;
+    let start_url = format!("{port1_base}/start.bin");
+
+    let (scheme, host, port) = engine::cookie_origin(&start_url).unwrap();
+    let headers = engine::RequestHeaders {
+        cookie: Some("session=secret".into()),
+        cookie_scheme: Some(scheme),
+        cookie_host: Some(host),
+        cookie_port: Some(port),
+        ..engine::RequestHeaders::default()
+    };
+
+    let info = engine::probe_with(&start_url, &headers).await.expect("probe follows redirect");
+    assert_eq!(info.final_url, target_url);
+    assert!(
+        port1_seen.lock().unwrap().iter().any(|r| has_cookie_header(r)),
+        "pinned origin port1 should receive Cookie"
+    );
+    assert!(
+        port2_seen.lock().unwrap().iter().all(|r| !has_cookie_header(r)),
+        "cross-port redirect target port2 must NEVER receive Cookie during probe_with: {:?}",
+        *port2_seen.lock().unwrap()
+    );
+
+    port2_seen.lock().unwrap().clear();
+    let out = TempFile::new();
+    let options = DownloadOptions { headers, ..opts(2) };
+    download(&start_url, &out.0, options).await.expect("download follows redirect");
+    assert_same(&out.0, &payload);
+    assert!(
+        port2_seen.lock().unwrap().iter().all(|r| !has_cookie_header(r)),
+        "cross-port redirect target port2 must NEVER receive Cookie during download: {:?}",
+        *port2_seen.lock().unwrap()
+    );
+}
+
+// issue: DM-034
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cookie_is_not_leaked_on_mid_download_or_single_redirect() {
+    let payload: Vec<u8> = (0u32..4096).map(|i| (i % 251) as u8).collect();
+    let payload_target = payload.clone();
+    let (port2_base, port2_seen) = start_cookie_capture_server(move |req, _| {
+        let lower = req.to_ascii_lowercase();
+        if let Some(range) = lower.lines().find_map(|l| l.strip_prefix("range: bytes=")) {
+            let (a, b) = range.split_once('-').unwrap();
+            let first: usize = a.trim().parse().unwrap();
+            let last: usize = b.trim().parse::<usize>().unwrap().min(payload_target.len() - 1);
+            let part = &payload_target[first..=last];
+            let mut r = format!(
+                "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nETag: \"mid1\"\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload_target.len(),
+                part.len()
+            )
+            .into_bytes();
+            r.extend_from_slice(part);
+            r
+        } else {
+            let mut r = format!(
+                "HTTP/1.1 200 OK\r\nETag: \"mid1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload_target.len()
+            )
+            .into_bytes();
+            r.extend_from_slice(&payload_target);
+            r
+        }
+    })
+    .await;
+
+    // 1. Ranged download: probe (bytes=0-0) returns 206 on port1, then worker range GET redirects 302 to port2.
+    let target_ranged = format!("{port2_base}/ranged.bin");
+    let target_ranged_p1 = target_ranged.clone();
+    let len = payload.len();
+    let (p1_ranged, p1_ranged_seen) = start_cookie_capture_server(move |req, _| {
+        if req.to_ascii_lowercase().contains("range: bytes=0-0") {
+            format!(
+                "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nETag: \"mid1\"\r\nContent-Range: bytes 0-0/{len}\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx"
+            )
+            .into_bytes()
+        } else {
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {target_ranged_p1}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes()
+        }
+    })
+    .await;
+    let url_ranged = format!("{p1_ranged}/file.bin");
+    let (s1, h1, pt1) = engine::cookie_origin(&url_ranged).unwrap();
+    let headers1 = engine::RequestHeaders {
+        cookie: Some("session=ranged".into()),
+        cookie_scheme: Some(s1),
+        cookie_host: Some(h1),
+        cookie_port: Some(pt1),
+        ..engine::RequestHeaders::default()
+    };
+    let out1 = TempFile::new();
+    download(&url_ranged, &out1.0, DownloadOptions { headers: headers1, ..opts(1) }).await.expect("ranged redirect");
+    assert_same(&out1.0, &payload);
+    assert!(p1_ranged_seen.lock().unwrap().iter().any(|r| has_cookie_header(r)));
+    assert!(
+        port2_seen.lock().unwrap().iter().all(|r| !has_cookie_header(r)),
+        "mid-download ranged redirect leaked Cookie to port2: {:?}",
+        *port2_seen.lock().unwrap()
+    );
+
+    // 2. Single download: probe (bytes=0-0) returns 200 without ranges on port1, then single GET redirects 302 to port2.
+    port2_seen.lock().unwrap().clear();
+    let target_single = format!("{port2_base}/single.bin");
+    let target_single_p1 = target_single.clone();
+    let (p1_single, p1_single_seen) = start_cookie_capture_server(move |req, _| {
+        if req.to_ascii_lowercase().contains("range: bytes=0-0") {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes()
+        } else {
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {target_single_p1}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes()
+        }
+    })
+    .await;
+    let url_single = format!("{p1_single}/single.bin");
+    let (s2, h2, pt2) = engine::cookie_origin(&url_single).unwrap();
+    let headers2 = engine::RequestHeaders {
+        cookie: Some("session=single".into()),
+        cookie_scheme: Some(s2),
+        cookie_host: Some(h2),
+        cookie_port: Some(pt2),
+        ..engine::RequestHeaders::default()
+    };
+    let out2 = TempFile::new();
+    download(&url_single, &out2.0, DownloadOptions { headers: headers2, ..opts(1) }).await.expect("single redirect");
+    assert_same(&out2.0, &payload);
+    assert!(p1_single_seen.lock().unwrap().iter().any(|r| has_cookie_header(r)));
+    assert!(
+        port2_seen.lock().unwrap().iter().all(|r| !has_cookie_header(r)),
+        "single redirect leaked Cookie to port2: {:?}",
+        *port2_seen.lock().unwrap()
+    );
+}
+
+// issue: DM-034
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redirect_relative_location_307_308_and_loop_detection() {
+    let (base, _) = start_cookie_capture_server(move |req, _| {
+        let path = req.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("");
+        match path {
+            "/step1" => b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /step2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            "/step2" => b"HTTP/1.1 308 Permanent Redirect\r\nLocation: /final.bin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            "/final.bin" => b"HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nETag: \"f1\"\r\nContent-Range: bytes 0-0/5\r\nContent-Length: 1\r\nConnection: close\r\n\r\nh".to_vec(),
+            "/loop-a" => b"HTTP/1.1 302 Found\r\nLocation: /loop-b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            "/loop-b" => b"HTTP/1.1 302 Found\r\nLocation: /loop-a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            p if p.starts_with("/hop/") => {
+                let n: usize = p.trim_start_matches("/hop/").parse().unwrap();
+                format!("HTTP/1.1 302 Found\r\nLocation: /hop/{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", n + 1).into_bytes()
+            }
+            "/bad-scheme" => b"HTTP/1.1 302 Found\r\nLocation: ftp://example.com/file\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        }
+    })
+    .await;
+
+    let info = probe(&format!("{base}/step1")).await.expect("307 -> 308 -> relative Location");
+    assert_eq!(info.final_url, format!("{base}/final.bin"));
+    assert_eq!(info.size, Some(5));
+
+    let loop_err = probe(&format!("{base}/loop-a")).await.unwrap_err();
+    assert!(matches!(loop_err, EngineError::Network(_)), "expected loop error, got {loop_err:?}");
+
+    let too_many = probe(&format!("{base}/hop/0")).await.unwrap_err();
+    assert!(matches!(too_many, EngineError::Network(_)), "expected too many redirects error, got {too_many:?}");
+
+    let bad_scheme = probe(&format!("{base}/bad-scheme")).await.unwrap_err();
+    assert!(matches!(bad_scheme, EngineError::InvalidUrl(_)), "expected invalid scheme error, got {bad_scheme:?}");
+}

@@ -235,12 +235,21 @@ fn take_kept<T>(cache: &Kept<T>, url: &str) -> Option<T> {
 }
 
 fn to_request_headers(url: &str, browser: Option<crate::handoff::BrowserHeaders>) -> Option<engine::RequestHeaders> {
+    let origin = engine::cookie_origin(url);
     browser
-        .map(|b| engine::RequestHeaders {
-            cookie: b.cookie.filter(|c| !c.is_empty()),
-            cookie_host: url_host(url),
-            referer: b.referer,
-            user_agent: b.user_agent,
+        .map(|b| {
+            let (cookie_scheme, cookie_host, cookie_port) = match origin {
+                Some((scheme, host, port)) => (Some(scheme), Some(host), Some(port)),
+                None => (None, None, None),
+            };
+            engine::RequestHeaders {
+                cookie: b.cookie.filter(|c| !c.is_empty()),
+                cookie_host,
+                cookie_scheme,
+                cookie_port,
+                referer: b.referer,
+                user_agent: b.user_agent,
+            }
         })
         .filter(|h| !h.is_empty())
 }
@@ -2282,12 +2291,9 @@ fn is_reservation(path: &Path) -> bool {
 
 /// The host of an http(s) link, lower-case and without port, for sending a browser's
 /// cookies only to the host they came from.
+#[cfg(test)]
 fn url_host(url: &str) -> Option<String> {
-    let rest = url.split_once("://")?.1;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = if host.starts_with('[') { host.split_inclusive(']').next()? } else { host.split(':').next()? };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    engine::cookie_origin(url).map(|(_, host, _)| host)
 }
 
 #[cfg(test)]
@@ -2308,6 +2314,38 @@ mod tests {
         assert_eq!(super::url_host("http://u@h.example/x").as_deref(), Some("h.example"));
         assert_eq!(super::url_host("https://[::1]:8080/x").as_deref(), Some("[::1]"));
         assert_eq!(super::url_host("nonsense"), None);
+    }
+
+    // issue: DM-034
+    #[test]
+    fn to_request_headers_pins_cookie_scheme_host_and_port() {
+        let browser = || {
+            Some(crate::handoff::BrowserHeaders {
+                cookie: Some("sid=1".into()),
+                referer: Some("https://example.com/".into()),
+                user_agent: Some("UA/1".into()),
+            })
+        };
+        let h = super::to_request_headers("https://Files.Example.com/file.bin", browser()).unwrap();
+        assert_eq!(h.cookie_scheme.as_deref(), Some("https"));
+        assert_eq!(h.cookie_host.as_deref(), Some("files.example.com"));
+        assert_eq!(h.cookie_port, Some(443));
+
+        let h2 = super::to_request_headers("http://127.0.0.1:8080/file.bin", browser()).unwrap();
+        assert_eq!(h2.cookie_scheme.as_deref(), Some("http"));
+        assert_eq!(h2.cookie_host.as_deref(), Some("127.0.0.1"));
+        assert_eq!(h2.cookie_port, Some(8080));
+
+        let h3 = super::to_request_headers("https://[::1]:8443/file.bin", browser()).unwrap();
+        assert_eq!(h3.cookie_scheme.as_deref(), Some("https"));
+        assert_eq!(h3.cookie_host.as_deref(), Some("[::1]"));
+        assert_eq!(h3.cookie_port, Some(8443));
+
+        let h4 = super::to_request_headers("http://h.example/x", browser()).unwrap();
+        assert_eq!(h4.cookie_port, Some(80));
+
+        let bad = super::to_request_headers("nonsense", browser()).unwrap();
+        assert_eq!((bad.cookie_scheme, bad.cookie_host, bad.cookie_port), (None, None, None));
     }
 
     use super::*;
