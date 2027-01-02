@@ -68,7 +68,6 @@ impl Ledger {
             .unwrap_or(0)
     }
 
-    #[allow(dead_code)]
     pub fn record_fault(&self, enabled: bool, code: EventCode) {
         self.record_fault_at(enabled, now_unix_secs(), code);
     }

@@ -641,7 +641,9 @@ pub fn run() {
             let handle = app.handle().clone();
             let updater = appupdate::Updater::new(version.clone(), shown, &data, Box::new(move |v| drop(handle.emit("update:state", v))));
             app.manage(Arc::new(updater));
-            app.manage(Arc::new(ledger::Ledger::new(&data, version)));
+            let ledger = Arc::new(ledger::Ledger::new(&data, version));
+            manager.set_ledger(ledger.clone());
+            app.manage(ledger);
             // Reads the range maps of unfinished downloads after the window is up (Part 7):
             // the list is sent once this is done, and nothing starts before it.
             tauri::async_runtime::spawn({

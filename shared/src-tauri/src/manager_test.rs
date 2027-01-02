@@ -132,3 +132,64 @@ async fn a_tiny_ranged_download_behind_a_redirect_finishes_at_once() {
     assert_eq!(get(&m, r.id).received, 420);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn status_server(status: u16) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let is_probe = head.to_ascii_lowercase().contains("range: bytes=0-0");
+                let reply = if is_probe {
+                    "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: application/octet-stream\r\nETag: \"v1\"\r\nContent-Range: bytes 0-0/100\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx"
+                } else if status == 403 {
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                let _ = s.write_all(reply.as_bytes());
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}/secret-report.bin")
+}
+
+// issue: DM-033
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_download_failure_writes_fault_journal_and_respects_toggle() {
+    use ks_utility::journal::{self, EventCode, FAULT_JOURNAL_FILE, FaultJournal};
+
+    let dir = temp_dir();
+    let (m, _log) = manager(&dir, &[]);
+    let ledger = Arc::new(crate::ledger::Ledger::new(&dir, "0.10.0".into()));
+    m.set_ledger(ledger);
+    let url = status_server(403);
+    let r = m.add(&url, "secret-report.bin", dir.to_str().unwrap(), true, None).await.unwrap();
+    wait_until(&m, |l| l.iter().any(|x| x.id == r.id && x.status == Status::Failed)).await;
+
+    let ledger_dir = journal::ledger_dir(&dir);
+    let journal_path = ledger_dir.join(FAULT_JOURNAL_FILE);
+    assert!(journal_path.exists(), "real 403 download failure must write fault-journal.jsonl");
+    let raw = std::fs::read_to_string(&journal_path).unwrap();
+    assert!(!raw.contains("secret-report"), "no filename in fault journal");
+    assert!(!raw.contains("127.0.0.1"), "no URL in fault journal");
+    let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    let loaded = FaultJournal::load(&ledger_dir, now_secs).unwrap();
+    assert!(loaded.entries.iter().any(|e| e.code == EventCode::OpPermissionDenied));
+
+    // When the toggle is off, no additional entry is recorded.
+    let before_count = loaded.entries.len();
+    m.set_ledger_enabled(false).unwrap();
+    let url2 = status_server(404);
+    let r2 = m.add(&url2, "other-report.bin", dir.to_str().unwrap(), true, None).await.unwrap();
+    wait_until(&m, |l| l.iter().any(|x| x.id == r2.id && x.status == Status::Failed)).await;
+    let after = FaultJournal::load(&ledger_dir, now_secs).unwrap();
+    assert_eq!(after.entries.len(), before_count, "disabled fault journal must not record new faults");
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
