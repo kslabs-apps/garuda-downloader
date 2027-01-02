@@ -12,11 +12,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ks_utility::file_name::sanitize_file_name;
+use ks_utility::journal::EventCode;
 use ks_utility::media_type::name_with_type;
 use engine::{Adaptive, CancelToken, ConnectionBudget, DownloadOptions, DownloadOutcome, EngineError, HostLimits, ProbeInfo, Progress, SpeedLimit};
 use serde::Serialize;
 
 use crate::files::{self, Category};
+use crate::ledger::Ledger;
 use crate::leftovers;
 use crate::msg;
 use crate::msg::Msg;
@@ -347,6 +349,8 @@ pub struct Manager {
     running_notify: tokio::sync::Notify,
     /// Downloads that failed since the app started ([`Totals::failures`]).
     failures: std::sync::atomic::AtomicU64,
+    /// Optional privacy-safe offline fault journal (Spec 96).
+    ledger: Mutex<Option<Arc<Ledger>>>,
 }
 
 fn now_ms() -> u64 {
@@ -468,6 +472,43 @@ fn network_message(detail: &str) -> Msg {
     msg!("engine.network", detail = detail)
 }
 
+fn io_fault_code(e: &std::io::Error) -> EventCode {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => EventCode::OpPermissionDenied,
+        std::io::ErrorKind::NotFound => EventCode::OpDriveRemoved,
+        std::io::ErrorKind::InvalidInput => EventCode::OpInvalidName,
+        _ => match e.raw_os_error() {
+            Some(28 | 112) => EventCode::OpDiskFull, // ENOSPC / ERROR_DISK_FULL
+            _ => EventCode::OpSourceChanged,
+        },
+    }
+}
+
+fn engine_fault_code(e: &EngineError) -> Option<EventCode> {
+    match e {
+        EngineError::Cancelled => None,
+        EngineError::HttpStatus(401 | 403) => Some(EventCode::OpPermissionDenied),
+        EngineError::HttpStatus(404 | 410) | EngineError::FileChanged => Some(EventCode::OpSourceChanged),
+        EngineError::SizeMismatch { .. } | EngineError::BadContentRange { .. } | EngineError::TooMuchData => {
+            Some(EventCode::OpVerifyMismatch)
+        }
+        EngineError::InvalidUrl(_) | EngineError::InvalidOptions(_) => Some(EventCode::OpInvalidName),
+        EngineError::Io(io) => Some(io_fault_code(io)),
+        _ => None,
+    }
+}
+
+fn video_fault_code(e: &VideoError) -> Option<EventCode> {
+    match e {
+        VideoError::Cancelled => None,
+        VideoError::Forbidden(_) => Some(EventCode::OpPermissionDenied),
+        VideoError::Unavailable => Some(EventCode::OpSourceChanged),
+        VideoError::Start(_) => Some(EventCode::ShellHelperCrashed),
+        VideoError::Timeout => Some(EventCode::ShellHelperTimeout),
+        _ => None,
+    }
+}
+
 fn engine_message(e: &EngineError) -> Msg {
     match e {
         EngineError::InvalidUrl(_) => msg!("engine.invalidUrl"),
@@ -518,7 +559,24 @@ impl Manager {
             restored: AtomicBool::new(false),
             restored_notify: tokio::sync::Notify::new(),
             running_notify: tokio::sync::Notify::new(),
+            ledger: Mutex::new(None),
         })
+    }
+
+    /// Attaches the local offline fault journal (Spec 96) so real failures are recorded.
+    pub fn set_ledger(&self, ledger: Arc<Ledger>) {
+        *self.ledger.lock().unwrap_or_else(|e| e.into_inner()) = Some(ledger);
+    }
+
+    fn record_fault(&self, code: EventCode) {
+        let enabled = self.settings().ledger_enabled;
+        if !enabled {
+            return;
+        }
+        let ledger = self.ledger.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(ledger) = ledger {
+            ledger.record_fault(enabled, code);
+        }
     }
 
     /// The bundled programs for video downloads (set once at start-up).
@@ -598,6 +656,7 @@ impl Manager {
     fn save(&self, inner: &Inner) {
         if let Err(e) = store::save(&self.store_file, &inner.records, inner.next_id, &inner.queues) {
             eprintln!("could not save the download list: {e}");
+            self.record_fault(io_fault_code(&e));
         }
     }
 
@@ -1456,6 +1515,11 @@ impl Manager {
         if result.is_err() && !part.exists() {
             let _ = std::fs::remove_file(&owner); // the engine removed a worthless partial file
         }
+        if let Err(ref e) = result
+            && let Some(code) = engine_fault_code(e)
+        {
+            self.record_fault(code);
+        }
         let outcome = result.map_err(|e| match e {
             EngineError::Cancelled => RunError::Cancelled,
             e => RunError::Failed(engine_message(&e)),
@@ -1480,6 +1544,9 @@ impl Manager {
         let file = tools.download(&record.url, &temp, record.height, cancel, progress).await.map_err(|e| match e {
             VideoError::Cancelled => RunError::Cancelled,
             e => {
+                if let Some(code) = video_fault_code(&e) {
+                    self.record_fault(code);
+                }
                 let (message, code) = video_message(&e);
                 RunError::Coded(message, code)
             }

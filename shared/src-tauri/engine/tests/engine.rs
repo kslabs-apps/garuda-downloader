@@ -1116,3 +1116,300 @@ async fn a_small_text_is_fetched_again_only_when_it_changed() {
     let (url, _seen) = one_answer("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello").await;
     assert!(fetch_text_if_changed(&url, 4, None).await.is_err(), "a reply over the limit is refused");
 }
+
+// ---- A11: partial preservation on 401/403/404/410, signed-link refresh, and HTML downgrade ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScriptMode {
+    Normal,
+    Status(u16),
+    HtmlPage,
+    Plain200NoRange,
+}
+
+struct ScriptedServer {
+    origin_url: String,
+    direct_url: String,
+    data: std::sync::Arc<Vec<u8>>,
+    mode: std::sync::Arc<std::sync::Mutex<ScriptMode>>,
+    origin_hits: std::sync::Arc<AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ScriptedServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Local HTTP server for A11 tests: serves `/origin` (302 to `/signed-<v>/file.bin`),
+/// `/direct/file.bin`, and `/signed-<v>/file.bin`. After `fail_after_range_reqs` non-probe
+/// range requests with `Normal` mode, switches to `after_mode` automatically (atomic trigger).
+async fn start_scripted_server(
+    size: u64,
+    fail_after_range_reqs: Option<usize>,
+    after_mode: ScriptMode,
+    expire_version: Option<usize>,
+) -> ScriptedServer {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let data = std::sync::Arc::new(common::data(size));
+    let mode = std::sync::Arc::new(std::sync::Mutex::new(ScriptMode::Normal));
+    let redirect_version = std::sync::Arc::new(AtomicUsize::new(0));
+    let origin_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let range_count = std::sync::Arc::new(AtomicUsize::new(0));
+    let armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(fail_after_range_reqs.is_some()));
+
+    let (d, m, rv, oh, rc, ar) = (
+        data.clone(),
+        mode.clone(),
+        redirect_version.clone(),
+        origin_hits.clone(),
+        range_count.clone(),
+        armed.clone(),
+    );
+    let task = tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let (d, m, rv, oh, rc, ar) = (d.clone(), m.clone(), rv.clone(), oh.clone(), rc.clone(), ar.clone());
+            tokio::spawn(async move {
+                let mut buf = Vec::with_capacity(1024);
+                let mut tmp = [0u8; 1024];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut tmp).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).into_owned();
+                let target = head.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let header = |name: &str| {
+                    head.lines().skip(1).find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+                    })
+                };
+                let range_hdr = header("range");
+                let is_probe = range_hdr.as_deref() == Some("bytes=0-0");
+
+                if target.starts_with("/origin") {
+                    oh.fetch_add(1, Ordering::SeqCst);
+                    let v = rv.fetch_add(1, Ordering::SeqCst) + 1;
+                    let cur = *m.lock().unwrap();
+                    match cur {
+                        ScriptMode::HtmlPage => {
+                            let body = b"<html><body>Sign in required</body></html>";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = s.write_all(resp.as_bytes()).await;
+                            let _ = s.write_all(body).await;
+                            return;
+                        }
+                        ScriptMode::Plain200NoRange => {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                d.len()
+                            );
+                            let _ = s.write_all(resp.as_bytes()).await;
+                            let _ = s.write_all(&d).await;
+                            return;
+                        }
+                        _ => {
+                            let resp = format!(
+                                "HTTP/1.1 302 Found\r\nLocation: http://{addr}/signed-{v}/file.bin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = s.write_all(resp.as_bytes()).await;
+                            return;
+                        }
+                    }
+                }
+
+                let mut cur = *m.lock().unwrap();
+                if cur == ScriptMode::Normal
+                    && !is_probe
+                    && ar.load(Ordering::SeqCst)
+                    && let Some(limit) = fail_after_range_reqs
+                    && rc.fetch_add(1, Ordering::SeqCst) >= limit
+                {
+                    ar.store(false, Ordering::SeqCst);
+                    *m.lock().unwrap() = after_mode;
+                    cur = after_mode;
+                }
+                if cur == ScriptMode::Normal
+                    && let Some(exp_v) = expire_version
+                    && !is_probe
+                    && target.starts_with(&format!("/signed-{exp_v}/"))
+                {
+                    cur = after_mode;
+                }
+
+                match cur {
+                    ScriptMode::Status(code) => {
+                        let resp = format!("HTTP/1.1 {code} Denied\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        let _ = s.write_all(resp.as_bytes()).await;
+                    }
+                    ScriptMode::HtmlPage => {
+                        let body = b"<html><body>Login page</body></html>";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes()).await;
+                        let _ = s.write_all(body).await;
+                    }
+                    ScriptMode::Plain200NoRange => {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            d.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes()).await;
+                        let _ = s.write_all(&d).await;
+                    }
+                    ScriptMode::Normal => {
+                        if let Some(spec) = range_hdr.as_deref().and_then(|r| r.strip_prefix("bytes="))
+                            && let Some((a, b)) = spec.split_once('-')
+                            && let (Ok(first), Ok(last)) = (a.parse::<usize>(), b.parse::<usize>())
+                        {
+                            let last = last.min(d.len() - 1);
+                            let slice = &d[first..=last];
+                            let resp = format!(
+                                "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: application/octet-stream\r\nETag: {ETAG}\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                d.len(),
+                                slice.len()
+                            );
+                            let _ = s.write_all(resp.as_bytes()).await;
+                            // For the scripted failure tests, serve in small chunks or whole slice.
+                            if !is_probe && fail_after_range_reqs.is_some() {
+                                let mid = slice.len() / 2;
+                                let _ = s.write_all(&slice[..mid]).await;
+                                tokio::time::sleep(Duration::from_millis(80)).await;
+                                let _ = s.write_all(&slice[mid..]).await;
+                            } else {
+                                let _ = s.write_all(slice).await;
+                            }
+                        } else {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nETag: {ETAG}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                d.len()
+                            );
+                            let _ = s.write_all(resp.as_bytes()).await;
+                            let _ = s.write_all(&d).await;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    ScriptedServer {
+        origin_url: format!("http://{addr}/origin/file.bin"),
+        direct_url: format!("http://{addr}/direct/file.bin"),
+        data,
+        mode,
+        origin_hits,
+        task,
+    }
+}
+
+// issue: DM-032
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http_403_after_bytes_keeps_partial_and_map_intact() {
+    let size: u64 = 256 * 1024;
+    // Allow first range request (128 KiB) to finish, then fail the second with 403.
+    let server = start_scripted_server(size, Some(1), ScriptMode::Status(403), None).await;
+    let out = TempFile::new();
+    let r = download(&server.direct_url, &out.0, opts(2)).await;
+    assert!(matches!(r, Err(EngineError::HttpStatus(403))), "got {r:?}");
+    assert!(out.0.exists(), "validated partial file must be kept on 403");
+    let saved = saved_state(&out.0).await.expect("range map must be kept on 403");
+    assert!(saved.done_bytes() > 0 && saved.done_bytes() < size, "saved {}", saved.done_bytes());
+    let partial = std::fs::read(&out.0).unwrap();
+    for seg in &saved.done {
+        assert_eq!(&partial[seg.start as usize..=seg.end as usize], &server.data[seg.start as usize..=seg.end as usize]);
+    }
+    // Resume after the server stops returning 403 and confirm saved bytes are reused.
+    *server.mode.lock().unwrap() = ScriptMode::Normal;
+    let outcome = download(&server.direct_url, &out.0, opts(2)).await.expect("resume after 403");
+    assert_eq!(outcome.resumed, saved.done_bytes());
+    assert_same(&out.0, &server.data);
+}
+
+// issue: DM-032
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn html_downgrade_on_retry_keeps_partial_and_never_marks_html_as_finished() {
+    let size: u64 = 1024 * 1024;
+    let seed = start(ServerOptions { rate: Some(256 * 1024), ..ServerOptions::new(size) }).await;
+    let out = TempFile::new();
+    let cancel = CancelToken::new();
+    let progress = Progress::new();
+    let task = tokio::spawn({
+        let (url, path, progress, cancel) = (seed.url.clone(), out.0.clone(), progress.clone(), cancel.clone());
+        async move {
+            download(&url, &path, DownloadOptions { progress, cancel, ..opts(1) }).await
+        }
+    });
+    wait_for(&progress, 64 * 1024).await;
+    cancel.cancel();
+    assert!(matches!(task.await.unwrap(), Err(EngineError::Cancelled)));
+    let saved = saved_state(&out.0).await.expect("saved partial after pause");
+    assert!(saved.done_bytes() > 0 && saved.done_bytes() < size);
+
+    // Server now returns a 200 text/html login page to both probe and range requests.
+    let mut map_text = std::fs::read_to_string(out.map()).unwrap();
+    let server = start_scripted_server(size, None, ScriptMode::Normal, None).await;
+    *server.mode.lock().unwrap() = ScriptMode::HtmlPage;
+    map_text = map_text.replace(&seed.url, &server.direct_url);
+    std::fs::write(out.map(), map_text).unwrap();
+
+    let r = download(&server.direct_url, &out.0, opts(1)).await;
+    assert!(r.is_err(), "HTML downgrade must never succeed as Finished: got {r:?}");
+    let after = saved_state(&out.0).await.expect("partial map must survive HTML downgrade");
+    assert_eq!(after.done_bytes(), saved.done_bytes());
+    let bytes = std::fs::read(&out.0).unwrap();
+    assert_eq!(bytes.len() as u64, size, "HTML page must never overwrite the partial file");
+    assert!(!bytes.starts_with(b"<html>"));
+
+    // Plain 200 without range support must also refuse to overwrite the validated partial.
+    *server.mode.lock().unwrap() = ScriptMode::Plain200NoRange;
+    let r = download(&server.direct_url, &out.0, opts(1)).await;
+    assert!(r.is_err(), "lost range support on resume must fail cleanly: got {r:?}");
+    assert_eq!(saved_state(&out.0).await.expect("map survives lost range support").done_bytes(), saved.done_bytes());
+}
+
+// issue: DM-032
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn html_downgrade_mid_download_keeps_partial_and_never_marks_html_as_finished() {
+    let size: u64 = 1024 * 1024;
+    let out = TempFile::new();
+    let mid = start_scripted_server(size, Some(0), ScriptMode::HtmlPage, None).await;
+    let r = download(&mid.direct_url, &out.0, opts(1)).await;
+    assert!(r.is_err(), "mid-download 200 text/html must never succeed as Finished: got {r:?}");
+    let kept = saved_state(&out.0).await.expect("partial map kept on mid-download HTML downgrade");
+    assert_eq!(kept.size, size);
+    let bytes = std::fs::read(&out.0).unwrap();
+    assert_eq!(bytes.len() as u64, size);
+    assert!(!bytes.starts_with(b"<html>"));
+}
+
+// issue: DM-032
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http_403_on_signed_redirect_refreshes_link_once_and_resumes() {
+    let size: u64 = 256 * 1024;
+    // /signed-1 always returns 403 on range requests; /signed-2 works!
+    let server = start_scripted_server(size, None, ScriptMode::Status(403), Some(1)).await;
+    let out = TempFile::new();
+    let outcome = download(&server.origin_url, &out.0, opts(1)).await.expect("refreshes link once and completes");
+    assert_same(&out.0, &server.data);
+    assert_eq!(server.origin_hits.load(Ordering::SeqCst), 2, "must re-probe original URL once");
+    assert_eq!(outcome.bytes, size);
+
+    // When the refreshed signed URL ALSO returns 403, refresh happens only once and partial stays.
+    let out2 = TempFile::new();
+    let denied = start_scripted_server(size, Some(0), ScriptMode::Status(403), None).await;
+    let r = download(&denied.origin_url, &out2.0, opts(1)).await;
+    assert!(matches!(r, Err(EngineError::HttpStatus(403))), "got {r:?}");
+    assert_eq!(denied.origin_hits.load(Ordering::SeqCst), 2, "must re-probe original URL at most once");
+    assert!(saved_state(&out2.0).await.is_some(), "partial map kept after refresh also returned 403");
+}

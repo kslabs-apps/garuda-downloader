@@ -114,6 +114,10 @@ fn media_type(headers: &HeaderMap) -> Option<String> {
     (!t.is_empty()).then_some(t)
 }
 
+pub(crate) fn is_web_page(headers: &HeaderMap) -> bool {
+    matches!(media_type(headers).as_deref(), Some("text/html" | "application/xhtml+xml"))
+}
+
 /// Requests `url` without following redirects and returns the `Location` header from a `3xx`
 /// response. Used for release tag checks (e.g. GitHub `/releases/latest`) without hitting the
 /// rate-limited JSON API.

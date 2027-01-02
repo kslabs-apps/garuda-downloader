@@ -219,18 +219,44 @@ async fn watch_for_stall(options: &DownloadOptions, stalled: &AtomicBool) {
 
 async fn attempts(url: &str, destination: &Path, options: &DownloadOptions) -> Result<DownloadOutcome, EngineError> {
     // A file that changes while we fetch it is restarted once; a second change is an error.
+    // A redirected (signed) link that expires with 401/403/404/410 is refreshed once from `url`.
     let mut may_resume = true;
+    let mut refreshed = false;
+    let mut saw_ranged_binary = false;
     loop {
         let info = tokio::select! {
             biased;
             _ = options.cancel.cancelled() => return Err(EngineError::Cancelled),
             r = probe::probe_with(url, &options.headers) => r?,
         };
+        let has_saved_partial = if may_resume && (info.is_web_page() || !info.ranges) {
+            let on_disk = tokio::fs::metadata(destination).await.ok().filter(|m| m.is_file()).map(|m| m.len());
+            rangemap::load(destination)
+                .await
+                .is_some_and(|m| m.url == url && m.size > 0 && m.validator.as_ref().is_some_and(Validator::is_strong) && on_disk == Some(m.size))
+        } else {
+            false
+        };
+        if (saw_ranged_binary || has_saved_partial) && (info.is_web_page() || !info.ranges) {
+            return Err(if info.is_web_page() {
+                EngineError::Network("server returned a web page instead of the file".into())
+            } else {
+                EngineError::RangeIgnored
+            });
+        }
+        let is_ranged_binary = info.size.is_some_and(|s| s > 0) && info.ranges && !info.is_web_page();
+        if is_ranged_binary {
+            saw_ranged_binary = true;
+        }
+        let final_url = info.final_url.clone();
         let result = match info.size {
             Some(size) if info.ranges && size > 0 => segmented(url, info, size, destination, options, may_resume).await,
             _ => single(info, destination, options).await,
         };
         match result {
+            Err(EngineError::HttpStatus(401 | 403 | 404 | 410)) if !refreshed && final_url != url => {
+                refreshed = true;
+            }
             Err(EngineError::FileChanged) if may_resume => may_resume = false,
             r => return r,
         }
@@ -256,8 +282,16 @@ impl Drop for ShowRanges<'_> {
 
 /// Errors after which the partial file is worth keeping for a resume. `Internal` is kept
 /// too: it is our bug, not bad data, and every byte in the map was verified when written.
+/// Auth/expired-link statuses (`401/403/404/410`) also keep a validated partial so the
+/// user can refresh the link and resume instead of losing a nearly finished download.
 fn keeps_partial(e: &EngineError) -> bool {
-    matches!(e, EngineError::Cancelled | EngineError::Io(_) | EngineError::Internal(_)) || retryable(e)
+    matches!(
+        e,
+        EngineError::Cancelled
+            | EngineError::Io(_)
+            | EngineError::Internal(_)
+            | EngineError::HttpStatus(401 | 403 | 404 | 410)
+    ) || retryable(e)
 }
 
 async fn segmented(
@@ -306,6 +340,7 @@ async fn segmented(
         url,
         headers: options.headers.clone(),
         total: size,
+        initial_is_web_page: info.is_web_page(),
         if_range: Mutex::new(validator.as_ref().and_then(Validator::if_range).map(str::to_owned)),
         validator,
         destination: destination.to_path_buf(),
@@ -398,6 +433,7 @@ struct Ctx {
     url: Url,
     headers: RequestHeaders,
     total: u64,
+    initial_is_web_page: bool,
     validator: Option<Validator>,
     /// Sent with every range request while the server honours it. Some servers ignore
     /// `If-Range` with an ETag and send the whole file although nothing changed; then it is
@@ -448,6 +484,9 @@ impl Ctx {
     /// `sent` is the If-Range this request carried (another connection may have dropped
     /// it since).
     fn whole_file_reply(&self, sent: Option<&str>, headers: &HeaderMap) -> Failure {
+        if !self.initial_is_web_page && probe::is_web_page(headers) {
+            return Failure::Fatal(EngineError::Network("server returned a web page instead of the file".into()));
+        }
         match (sent, probe::validator(headers)) {
             (Some(_), Some(v)) if Some(&v) == self.validator.as_ref() => {
                 *self.if_range.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -912,7 +951,7 @@ async fn single(info: ProbeInfo, destination: &Path, options: &DownloadOptions) 
         let mut failures = 0;
         loop {
             counter.store(0, Ordering::Relaxed);
-            let wait = match single_attempt(&client, &url, &options.headers, info.size, destination, counter, options.speed_limit.as_ref()).await {
+            let wait = match single_attempt(&client, &url, &options.headers, &info, destination, counter, options.speed_limit.as_ref()).await {
                 Ok(n) => return Ok(n),
                 Err(Failure::Fatal(e)) => return Err(e),
                 Err(Failure::Retry { error, after }) => {
@@ -956,11 +995,12 @@ async fn single_attempt(
     client: &Client,
     url: &Url,
     headers: &RequestHeaders,
-    size: Option<u64>,
+    info: &ProbeInfo,
     destination: &Path,
     counter: &AtomicU64,
     limit: Option<&SpeedLimit>,
 ) -> Result<u64, Failure> {
+    let size = info.size;
     let file = File::create(destination).await?;
     if let Some(size) = size {
         file.set_len(size).await?;
@@ -976,6 +1016,9 @@ async fn single_attempt(
     }
     if !status.is_success() {
         return Err(status_failure(status, response.headers()));
+    }
+    if !info.is_web_page() && probe::is_web_page(response.headers()) {
+        return Err(Failure::Fatal(EngineError::Network("server returned a web page instead of the file".into())));
     }
     Ok(stream_to(response, BufWriter::with_capacity(WRITE_BUFFER, file), size, counter, limit).await?)
 }
