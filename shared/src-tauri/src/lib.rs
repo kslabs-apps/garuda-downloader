@@ -16,6 +16,7 @@ mod marker;
 mod media;
 #[macro_use]
 mod msg;
+mod ledger;
 mod open;
 mod os;
 mod picker;
@@ -310,6 +311,23 @@ async fn update_video_component(m: Downloads<'_>) -> Result<component::Update, m
 }
 
 type Updates<'a> = State<'a, Arc<appupdate::Updater>>;
+type IssueLedger<'a> = State<'a, Arc<ledger::Ledger>>;
+
+#[tauri::command]
+fn get_ledger_settings(m: Downloads<'_>, l: IssueLedger<'_>) -> ledger::LedgerSettings {
+    l.settings_view(m.settings().ledger_enabled)
+}
+
+#[tauri::command]
+fn set_ledger_enabled(m: Downloads<'_>, l: IssueLedger<'_>, enabled: bool) -> Result<ledger::LedgerSettings, msg::Msg> {
+    let saved = m.set_ledger_enabled(enabled)?;
+    Ok(l.settings_view(saved))
+}
+
+#[tauri::command]
+fn submit_offline_note(l: IssueLedger<'_>, kind: String, screen_id: String, text: String) -> Result<ledger::SubmittedNote, msg::Msg> {
+    l.submit_note(&kind, &screen_id, &text)
+}
 
 /// What Settings shows: a DEV build's full version (`0.6.2-dev+abc1234`), else the running version.
 fn displayed_version(current: &str, build: Option<&str>) -> String {
@@ -621,8 +639,9 @@ pub fn run() {
             let version = app.package_info().version.to_string();
             let shown = displayed_version(&version, option_env!("KSDM_BUILD_VERSION"));
             let handle = app.handle().clone();
-            let updater = appupdate::Updater::new(version, shown, &data, Box::new(move |v| drop(handle.emit("update:state", v))));
+            let updater = appupdate::Updater::new(version.clone(), shown, &data, Box::new(move |v| drop(handle.emit("update:state", v))));
             app.manage(Arc::new(updater));
+            app.manage(Arc::new(ledger::Ledger::new(&data, version)));
             // Reads the range maps of unfinished downloads after the window is up (Part 7):
             // the list is sent once this is done, and nothing starts before it.
             tauri::async_runtime::spawn({
@@ -781,6 +800,9 @@ pub fn run() {
             notify,
             get_settings,
             set_settings,
+            get_ledger_settings,
+            set_ledger_enabled,
+            submit_offline_note,
             category_folder,
             accept_notice,
             pick_folder,

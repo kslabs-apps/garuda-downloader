@@ -28,6 +28,24 @@ export interface Settings {
   keepAwake: boolean;
   /** A notification when a download finishes or fails while the window is not in front. */
   notify: boolean;
+  /** Keep the rolling 15-day local fault journal (on by default). */
+  ledgerEnabled?: boolean;
+}
+
+export type OfflineNoteKind = "bug" | "ux_polish" | "idea";
+
+export interface LedgerSettings {
+  enabled: boolean;
+  retentionDays: number;
+  openNoteCount: number;
+}
+
+export interface SubmittedNote {
+  id: string;
+  kind: OfflineNoteKind;
+  status: "open" | "harvested";
+  timestamp: number;
+  openNoteCount: number;
 }
 
 /** A leftover download file or temp folder found by the last scan. */
@@ -98,6 +116,11 @@ export const api = {
   updateNotNow: () => invoke<UpdatesState>("update_not_now"),
   openUpdateNotes: () => invoke<void>("open_update_notes"),
   dismissRolledBack: () => invoke<UpdatesState>("dismiss_rolled_back"),
+  /** Offline issue ledger (Spec 96 §2): local-only 15-day fault journal and user notes. */
+  ledgerSettings: () => invoke<LedgerSettings>("get_ledger_settings"),
+  setLedgerEnabled: (enabled: boolean) => invoke<LedgerSettings>("set_ledger_enabled", { enabled }),
+  submitOfflineNote: (kind: OfflineNoteKind, screenId: string, text: string) =>
+    invoke<SubmittedNote>("submit_offline_note", { kind, screenId, text }),
 };
 
 export function onUpdateState(f: (s: UpdatesState) => void): Promise<UnlistenFn> {

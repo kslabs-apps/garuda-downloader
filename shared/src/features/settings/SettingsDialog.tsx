@@ -25,6 +25,7 @@ import type { Category } from "@/features/downloads/types";
 import { resolveLanguage, THEME_MODES, type ThemeMode } from "ks-utility";
 import { languageChanged } from "@/features/settings/languageChange";
 import { themeStore, useThemeMode } from "@/lib/theme";
+import { LedgerPanel } from "@/features/settings/LedgerPanel";
 import { UpdatesPanel } from "@/features/update/UpdatesPanel";
 
 const categories: { key: Category; label: TextKey }[] = [
@@ -373,6 +374,13 @@ export function SettingsDialog({ open, onOpenChange }: Props) {
               <Separator />
 
               <UpdatesPanel />
+
+              <Separator />
+
+              <LedgerPanel
+                enabled={s.ledgerEnabled ?? true}
+                onEnabledChange={(next) => setS((prev) => (prev ? { ...prev, ledgerEnabled: next } : prev))}
+              />
 
               <Separator />
 

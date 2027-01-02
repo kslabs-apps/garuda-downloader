@@ -49,6 +49,8 @@ pub struct Settings {
     /// A system notification when a download finishes or fails while the window is not in
     /// front.
     pub notify: bool,
+    /// Keep the rolling 15-day local fault journal (no paths, URLs, or free text).
+    pub ledger_enabled: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +92,7 @@ impl Default for Settings {
             clipboard_prefill: true,
             keep_awake: true,
             notify: true,
+            ledger_enabled: true,
         }
     }
 }
@@ -186,6 +189,7 @@ mod tests {
             clipboard_prefill: false,
             keep_awake: false,
             notify: false,
+            ledger_enabled: false,
         }
         .checked();
         assert_eq!((s.max_active, s.total_connections, s.per_download, s.speed_limit), (1, MAX_TOTAL_CONNECTIONS, 32, None));
@@ -201,5 +205,6 @@ mod tests {
         assert!(!partial.settings.notice_seen);
         assert!(partial.settings.keep_awake, "keeping the computer awake is on for settings saved before the switch existed");
         assert!(partial.settings.notify, "notifications are on for settings saved before the switch existed");
+        assert!(partial.settings.ledger_enabled, "the offline fault journal defaults on for older settings files");
     }
 }

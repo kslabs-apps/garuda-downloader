@@ -568,6 +568,15 @@ impl Manager {
         Ok(())
     }
 
+    /// Toggles the 15-day offline fault journal without affecting other settings.
+    pub fn set_ledger_enabled(&self, enabled: bool) -> Result<bool, Msg> {
+        let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        let new = Settings { ledger_enabled: enabled, ..s.clone() };
+        settings::save(&self.settings_file, &new).map_err(|e| msg!("error.saveSettings", detail = e))?;
+        *s = new;
+        Ok(enabled)
+    }
+
     /// The save folder for a category: its own from Settings, else the system Downloads
     /// folder.
     pub fn folder_for(&self, category: Category) -> Option<String> {
