@@ -44,16 +44,25 @@ pub enum Update {
     Updated { from: String, to: String },
 }
 
-/// The updated yt-dlp named by `current`, if it is there.
-pub fn current(dir: &Path) -> Option<PathBuf> {
+/// The updated yt-dlp version and path named by `current`, if it is there.
+pub fn current_version(dir: &Path) -> Option<(String, PathBuf)> {
     let name = std::fs::read_to_string(dir.join("current")).ok()?;
     let name = name.trim();
     // A version folder name only: digits and dots, nothing that leaves the folder.
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_digit() || c == '.') {
+    if name.is_empty()
+        || !name.chars().all(|c| c.is_ascii_digit() || c == '.')
+        || !name.chars().any(|c| c.is_ascii_digit())
+    {
         return None;
     }
     let exe = dir.join(name).join(EXE);
-    exe.is_file().then_some(exe)
+    exe.is_file().then(|| (name.to_owned(), exe))
+}
+
+/// The updated yt-dlp named by `current`, if it is there.
+#[cfg_attr(not(test), expect(dead_code))]
+pub fn current(dir: &Path) -> Option<PathBuf> {
+    current_version(dir).map(|(_, exe)| exe)
 }
 
 /// Checks for a newer yt-dlp and installs it. Errors are short sentences for the user.
@@ -99,20 +108,44 @@ pub async fn update(tools: &Tools) -> Result<Update, Msg> {
         return Err(msg!("update.newNoStart"));
     }
     let target = dir.join(&tag);
-    let _ = std::fs::remove_dir_all(&target);
+    if !tools.is_dir_in_use(&target) {
+        let _ = std::fs::remove_dir_all(&target);
+    }
     std::fs::rename(&unpack, &target).map_err(|e| msg!("update.install", detail = e))?;
     write_atomic(&dir.join("current"), tag.as_bytes()).map_err(|e| msg!("update.install", detail = e))?;
     tools.set_ytdlp(target.join(EXE));
-    // Older updates are no longer needed.
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if e.path().is_dir() && name != tag && name.chars().all(|c| c.is_ascii_digit() || c == '.') {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
+    // Older updates are no longer needed, except any still used by an active run.
+    cleanup_old(tools);
+    Ok(Update::Updated { from: installed, to: tag })
+}
+
+/// Removes version folders in `component_dir` that are neither the current version,
+/// the selected binary's folder, nor in use by any active `yt-dlp` run.
+pub(crate) fn cleanup_old(tools: &Tools) {
+    let keep = current_version(&tools.component_dir).map(|(v, _)| v);
+    let selected = tools.ytdlp();
+    cleanup_old_dirs(&tools.component_dir, keep.as_deref(), |path| {
+        selected.starts_with(path) || tools.is_dir_in_use(path)
+    });
+}
+
+/// Removes old numeric version folders inside `dir`, skipping `keep` and any folder
+/// where `is_in_use` returns `true`.
+pub(crate) fn cleanup_old_dirs(dir: &Path, keep: Option<&str>, is_in_use: impl Fn(&Path) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if path.is_dir()
+            && !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && name.chars().any(|c| c.is_ascii_digit())
+            && keep != Some(name.as_str())
+            && !is_in_use(&path)
+        {
+            let _ = std::fs::remove_dir_all(&path);
         }
     }
-    Ok(Update::Updated { from: installed, to: tag })
 }
 
 fn tag_from_location(location: &str) -> Option<String> {
@@ -129,7 +162,7 @@ fn tag_from_location(location: &str) -> Option<String> {
 
 /// yt-dlp versions are dates (`2026.10.26`, sometimes with a fourth part), so comparing
 /// the numbers in order is enough.
-fn newer(candidate: &str, installed: &str) -> bool {
+pub(crate) fn newer(candidate: &str, installed: &str) -> bool {
     let parts = |s: &str| s.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
     parts(candidate) > parts(installed)
 }
@@ -266,4 +299,6 @@ mod tests {
         prune_macos_python_framework(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    include!("component_test.rs");
 }

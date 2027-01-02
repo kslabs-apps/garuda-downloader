@@ -4,6 +4,7 @@
 //! output, and stops it. Nothing here touches the user's folder except through the temp
 //! folder the manager gives it.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -48,6 +49,68 @@ pub struct Tools {
     prefer_mp4: Mutex<bool>,
     /// The speed limit in bytes per second, passed as `--limit-rate` to each new run.
     rate_limit: Mutex<Option<u64>>,
+    /// Active `yt-dlp` child runs keyed by binary path so old version directories are not
+    /// deleted while a download or lookup is executing from them.
+    active_runs: Mutex<HashMap<PathBuf, usize>>,
+}
+
+/// Holds a reference count for one active `yt-dlp` run; when the last run using a
+/// component binary finishes, deferred cleanup runs automatically.
+pub(crate) struct ActiveRunGuard<'a> {
+    tools: &'a Tools,
+    program: PathBuf,
+}
+
+impl Drop for ActiveRunGuard<'_> {
+    fn drop(&mut self) {
+        let became_unused = {
+            let mut active = self.tools.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            match active.get_mut(&self.program) {
+                Some(count) if *count > 1 => {
+                    *count -= 1;
+                    false
+                }
+                Some(_) => {
+                    active.remove(&self.program);
+                    true
+                }
+                None => false,
+            }
+        };
+        if became_unused && self.program.parent().and_then(Path::parent) == Some(self.tools.component_dir.as_path()) {
+            crate::component::cleanup_old(self.tools);
+        }
+    }
+}
+
+fn bundled_version(program: &Path) -> Option<String> {
+    if !program.is_file() {
+        return None;
+    }
+    let out = crate::command::std(program).arg("--version").stdin(Stdio::null()).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn pick_ytdlp(bundled: &Path, component_dir: &Path) -> PathBuf {
+    pick_ytdlp_with_version(bundled, component_dir, bundled_version)
+}
+
+fn pick_ytdlp_with_version(
+    bundled: &Path,
+    component_dir: &Path,
+    bundled_version: impl FnOnce(&Path) -> Option<String>,
+) -> PathBuf {
+    let Some((downloaded_ver, downloaded_path)) = crate::component::current_version(component_dir) else {
+        return bundled.to_path_buf();
+    };
+    match bundled_version(bundled) {
+        Some(bundled_ver) if crate::component::newer(&downloaded_ver, &bundled_ver) => downloaded_path,
+        Some(_) => bundled.to_path_buf(),
+        None => downloaded_path,
+    }
 }
 
 impl Tools {
@@ -56,7 +119,9 @@ impl Tools {
     pub fn new(programs: &Path, resources: &Path, data: &Path) -> Self {
         let bundled = resources.join("yt-dlp").join(YTDLP_EXE);
         let component_dir = data.join("video-component");
-        let ytdlp = crate::component::current(&component_dir).unwrap_or(bundled);
+        let ytdlp = pick_ytdlp(&bundled, &component_dir);
+        let keep = crate::component::current_version(&component_dir).map(|(v, _)| v);
+        crate::component::cleanup_old_dirs(&component_dir, keep.as_deref(), |path| ytdlp.starts_with(path));
         Self {
             ytdlp: Mutex::new(ytdlp),
             quickjs: programs.join(QJS_EXE),
@@ -65,7 +130,19 @@ impl Tools {
             component_dir,
             prefer_mp4: Mutex::new(false),
             rate_limit: Mutex::new(None),
+            active_runs: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub(crate) fn begin_run(&self, program: PathBuf) -> ActiveRunGuard<'_> {
+        let mut active = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+        *active.entry(program.clone()).or_insert(0) += 1;
+        ActiveRunGuard { tools: self, program }
+    }
+
+    pub(crate) fn is_dir_in_use(&self, dir: &Path) -> bool {
+        let active = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+        active.keys().any(|p| p.starts_with(dir))
     }
 
     pub fn ytdlp(&self) -> PathBuf {
@@ -137,12 +214,13 @@ impl Tools {
         ["-f", &format, "-S", sort, "--merge-output-format", "mp4/mkv"].iter().map(OsString::from).collect()
     }
 
-    fn command(&self, args: Vec<OsString>, url: &str) -> Command {
-        let mut c = Command::new(self.ytdlp());
+    fn command(&self, args: Vec<OsString>, url: &str) -> (PathBuf, Command) {
+        let program = self.ytdlp();
+        let mut c = Command::new(&program);
         c.args(self.base_args()).args(args).arg("--").arg(url);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         own_group(&mut c);
-        c
+        (program, c)
     }
 
     /// Looks a link up without downloading: title, final extension, size estimate.
@@ -154,7 +232,8 @@ impl Tools {
         let mut args = self.format_args(None);
         args.extend(["-J".into(), "--flat-playlist".into()]);
         args.push(if playlist { "--yes-playlist".into() } else { "--no-playlist".into() });
-        let mut c = self.command(args, url);
+        let (program, mut c) = self.command(args, url);
+        let _run = self.begin_run(program);
         let child = c.spawn().map_err(|e| VideoError::Start(e.to_string()))?;
         let output = tokio::time::timeout(INFO_TIMEOUT, collect(child)).await;
         let (code, stdout, stderr) = match output {
@@ -211,7 +290,8 @@ impl Tools {
         );
         args.extend(["-P".into(), home, "-P".into(), tmp]);
         args.extend(self.rate_args());
-        let mut c = self.command(args, url);
+        let (program, mut c) = self.command(args, url);
+        let _run = self.begin_run(program);
         let mut child = c.spawn().map_err(|e| VideoError::Start(e.to_string()))?;
         let stdout = child.stdout.take().expect("piped");
         let stderr = child.stderr.take().expect("piped");
@@ -260,6 +340,7 @@ impl Tools {
 
     /// The version of the yt-dlp in use, from `yt-dlp --version`.
     pub async fn version(&self, program: &Path) -> Option<String> {
+        let _run = self.begin_run(program.to_path_buf());
         let out = crate::command::tokio(program).arg("--version").stdin(Stdio::null()).output().await.ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
@@ -753,7 +834,7 @@ mod tests {
 
     #[test]
     fn the_url_comes_after_a_double_dash() {
-        let c = tools().command(vec![], "--exec=evil");
+        let (_, c) = tools().command(vec![], "--exec=evil");
         let args: Vec<_> = c.as_std().get_args().map(|s| s.to_string_lossy().into_owned()).collect();
         let n = args.len();
         assert_eq!(&args[n - 2..], ["--", "--exec=evil"]);
@@ -876,4 +957,6 @@ mod tests {
         // A playlist stream with a direct twin takes the twin's size.
         assert_eq!(got, [(1080, Some(5100)), (720, Some(2100)), (360, Some(400)), (240, None), (144, Some(150))]);
     }
+
+    include!("video_test.rs");
 }

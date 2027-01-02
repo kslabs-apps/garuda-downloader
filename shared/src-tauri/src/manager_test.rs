@@ -193,3 +193,63 @@ async fn real_download_failure_writes_fault_journal_and_respects_toggle() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// issue: DM-036
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn batch_playlist_operations_coalesce_state_writes_and_quit_flushes_dirty() {
+    let dir = temp_dir();
+    let file = store::path(&dir.join("data"));
+    let (m, _log) = manager(&dir, &[]);
+    let entries: Vec<PlaylistEntry> = (1..=200).map(|i| entry(i, &format!("Episode {i}"), false)).collect();
+    let picks: Vec<Pick> = (1..=200).map(pick).collect();
+    m.keep_playlist(LIST, playlist("Big Course", entries));
+
+    // 1. Adding a 200-entry playlist with start=false performs exactly 1 atomic write.
+    let before = m.save_writes();
+    let added = m.add_playlist(LIST, &dir.to_string_lossy(), &picks, true, false).await.unwrap();
+    assert_eq!(added, 200);
+    assert_eq!(m.save_writes() - before, 1, "add_playlist(start=false) must coalesce to 1 write");
+    let playlist_id = m.list()[0].playlist.as_ref().unwrap().id;
+    assert_eq!(store::load(&file).len(), 200);
+
+    // 2. Resuming all 200 entries performs exactly 1 atomic write (keep restored=false so no async worker races).
+    m.restored.store(false, Ordering::SeqCst);
+    let before = m.save_writes();
+    assert_eq!(m.resume_playlist(playlist_id).unwrap(), 200);
+    assert_eq!(m.save_writes() - before, 1, "resume_playlist(200) must coalesce to 1 write");
+    assert!(store::load(&file).iter().all(|r| r.status == Status::Waiting));
+
+    // 3. Pausing all 200 waiting entries performs exactly 1 atomic write.
+    let before = m.save_writes();
+    assert_eq!(m.pause_playlist(playlist_id).unwrap(), 200);
+    assert_eq!(m.save_writes() - before, 1, "pause_playlist(200) must coalesce to 1 write");
+    assert!(store::load(&file).iter().all(|r| r.status == Status::Queued));
+
+    // 4. Adding a 200-entry playlist with start=true performs exactly 1 atomic write (not 201).
+    let before = m.save_writes();
+    let added2 = m.add_playlist(LIST, &dir.to_string_lossy(), &picks, true, true).await.unwrap();
+    assert_eq!(added2, 200);
+    assert_eq!(m.save_writes() - before, 1, "add_playlist(start=true) must coalesce to 1 write");
+    assert_eq!(store::load(&file).len(), 400);
+
+    // 5. Clearing all 400 entries performs exactly 1 atomic write (not 400).
+    let before = m.save_writes();
+    m.clear_all().await;
+    assert_eq!(m.save_writes() - before, 1, "clear_all(400) must coalesce to 1 write");
+    assert!(store::load(&file).is_empty());
+
+    // 6. quit() immediately flushes dirty state even if a batch has not dropped yet.
+    let added_one = m.add_playlist(LIST, &dir.to_string_lossy(), &picks[..1], true, false).await.unwrap();
+    assert_eq!(added_one, 1);
+    let id = m.list()[0].id;
+    let batch = SaveBatch::new(&m);
+    let before = m.save_writes();
+    m.resume(id).unwrap();
+    assert_eq!(m.save_writes() - before, 0, "writes must be deferred inside active SaveBatch");
+    m.quit().await;
+    assert_eq!(m.save_writes() - before, 1, "quit() must flush dirty state immediately");
+    assert_eq!(store::load(&file)[0].status, Status::Waiting);
+    drop(batch);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
