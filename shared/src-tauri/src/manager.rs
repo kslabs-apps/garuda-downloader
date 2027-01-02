@@ -312,6 +312,32 @@ struct Inner {
     queues: Vec<Queue>,
     /// Quitting: nothing more is started.
     quitting: bool,
+    /// Nesting depth of active batch mutations; while > 0, `save` marks `dirty` instead
+    /// of performing an atomic write per item.
+    batch_depth: usize,
+    /// True when state changed during a batch and still needs to be written to disk.
+    dirty: bool,
+}
+
+/// Coalesces `downloads.json` atomic writes across a batch operation and flushes once
+/// when the outermost batch finishes. Never holds `inner`'s mutex across user code.
+struct SaveBatch<'a>(&'a Manager);
+
+impl<'a> SaveBatch<'a> {
+    fn new(manager: &'a Manager) -> Self {
+        manager.lock().batch_depth += 1;
+        Self(manager)
+    }
+}
+
+impl Drop for SaveBatch<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.0.lock();
+        inner.batch_depth = inner.batch_depth.saturating_sub(1);
+        if inner.batch_depth == 0 {
+            self.0.flush_save(&mut inner);
+        }
+    }
 }
 
 pub struct Manager {
@@ -360,6 +386,9 @@ pub struct Manager {
     failures: std::sync::atomic::AtomicU64,
     /// Optional privacy-safe offline fault journal (Spec 96).
     ledger: Mutex<Option<Arc<Ledger>>>,
+    /// Count of atomic `downloads.json` writes performed (for coalescing regression tests).
+    #[cfg(test)]
+    save_writes: std::sync::atomic::AtomicU64,
 }
 
 fn now_ms() -> u64 {
@@ -544,7 +573,7 @@ impl Manager {
         let settings_file = store_file.with_file_name(settings::FILE_NAME);
         let s = settings::load(&settings_file);
         Arc::new(Self {
-            inner: Mutex::new(Inner { records, running: HashMap::new(), next_id, queues, quitting: false }),
+            inner: Mutex::new(Inner { records, running: HashMap::new(), next_id, queues, quitting: false, batch_depth: 0, dirty: false }),
             store_file,
             events,
             probes: Mutex::new(HashMap::new()),
@@ -569,6 +598,8 @@ impl Manager {
             restored_notify: tokio::sync::Notify::new(),
             running_notify: tokio::sync::Notify::new(),
             ledger: Mutex::new(None),
+            #[cfg(test)]
+            save_writes: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -660,13 +691,36 @@ impl Manager {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Saves the list. Called with the lock held, so saves happen in order; the file is
-    /// small and only written on status changes, never per progress tick.
-    fn save(&self, inner: &Inner) {
+    /// Saves the list. Called with the lock held, so saves happen in order; during a
+    /// [`SaveBatch`] it only marks `dirty`, writing once when the batch finishes or on
+    /// [`Manager::quit`].
+    fn save(&self, inner: &mut Inner) {
+        if inner.batch_depth > 0 {
+            inner.dirty = true;
+            return;
+        }
+        self.write_store(inner);
+    }
+
+    fn flush_save(&self, inner: &mut Inner) {
+        if inner.dirty {
+            self.write_store(inner);
+        }
+    }
+
+    fn write_store(&self, inner: &mut Inner) {
+        inner.dirty = false;
+        #[cfg(test)]
+        self.save_writes.fetch_add(1, Ordering::Relaxed);
         if let Err(e) = store::save(&self.store_file, &inner.records, inner.next_id, &inner.queues) {
             eprintln!("could not save the download list: {e}");
             self.record_fault(io_fault_code(&e));
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn save_writes(&self) -> u64 {
+        self.save_writes.load(Ordering::Relaxed)
     }
 
     /// After a restart: a download that was running or paused comes back paused when the
@@ -732,7 +786,7 @@ impl Manager {
                 (_, s) => r.received = s.as_ref().map_or(0, engine::SavedState::done_bytes),
             }
         }
-        self.save(&inner);
+        self.save(&mut inner);
         drop(inner);
         self.restore_done();
     }
@@ -773,7 +827,7 @@ impl Manager {
                     r.clone()
                 });
                 if changed.is_some() {
-                    self.save(&inner);
+                    self.save(&mut inner);
                 }
                 changed
             };
@@ -1000,6 +1054,7 @@ impl Manager {
         let parent = files::check_folder(folder)?;
         let dir = playlist_folder(&parent, &info.title).map_err(|e| msg!("error.playlistFolder", detail = e))?;
         let width = info.entries.iter().map(|e| e.index).max().unwrap_or(1).to_string().len().max(2);
+        let batch = SaveBatch::new(self);
         let records: Vec<Record> = {
             let mut inner = self.lock();
             let playlist = inner.next_id;
@@ -1017,7 +1072,7 @@ impl Manager {
                     category: Category::Video,
                     path: dir.join(&name),
                     name,
-                    status: Status::Queued,
+                    status: if start { Status::Waiting } else { Status::Queued },
                     size: None,
                     received: 0,
                     resumable: true,
@@ -1035,21 +1090,16 @@ impl Manager {
                 inner.records.push(record.clone());
                 out.push(record);
             }
-            self.save(&inner);
+            self.save(&mut inner);
             out
         };
         for r in &records {
             self.events.changed(r);
         }
         if start {
-            // One entry that cannot be resumed (deleted meanwhile) does not undo the add:
-            // the others still start, and that row keeps its own state.
-            for r in &records {
-                if let Err(e) = self.resume(r.id) {
-                    eprintln!("could not start playlist entry {}: {e}", r.id);
-                }
-            }
+            self.schedule();
         }
+        drop(batch);
         Ok(records.len())
     }
 
@@ -1068,6 +1118,7 @@ impl Manager {
     /// Resumes every entry of a playlist that is queued, paused, failed (retry) or
     /// interrupted. Returns how many now wait to run.
     pub fn resume_playlist(self: &Arc<Self>, playlist: u64) -> Result<usize, Msg> {
+        let _batch = SaveBatch::new(self);
         let entries = self.playlist_entries(playlist);
         if entries.is_empty() {
             return Err(msg!("error.noSuchDownload"));
@@ -1084,6 +1135,7 @@ impl Manager {
 
     /// Pauses every running or waiting entry of a playlist. Returns how many.
     pub fn pause_playlist(&self, playlist: u64) -> Result<usize, Msg> {
+        let _batch = SaveBatch::new(self);
         let entries = self.playlist_entries(playlist);
         if entries.is_empty() {
             return Err(msg!("error.noSuchDownload"));
@@ -1141,7 +1193,7 @@ impl Manager {
             };
             inner.next_id += 1;
             inner.records.push(record.clone());
-            self.save(&inner);
+            self.save(&mut inner);
             record
         };
         if let Some(h) = pending_headers {
@@ -1199,7 +1251,7 @@ impl Manager {
             };
             inner.next_id += 1;
             inner.records.push(record.clone());
-            self.save(&inner);
+            self.save(&mut inner);
             record
         };
         self.events.changed(&record);
@@ -1368,7 +1420,7 @@ impl Manager {
                 r.clone()
             });
             if changed.is_some() {
-                self.save(&inner);
+                self.save(&mut inner);
             }
             changed
         };
@@ -1386,6 +1438,7 @@ impl Manager {
         if !self.restored.load(Ordering::SeqCst) {
             return;
         }
+        let _batch = SaveBatch::new(self);
         let max = self.settings().max_active;
         loop {
             let next = {
@@ -1445,7 +1498,7 @@ impl Manager {
                     connection_speed: Vec::new(),
                 },
             );
-            self.save(&inner);
+            self.save(&mut inner);
             (cancel, progress, record)
         };
         self.running_notify.notify_one();
@@ -1492,7 +1545,7 @@ impl Manager {
                 r.resumable = info.resumable();
                 r.size = info.size;
                 let r = r.clone();
-                self.save(&inner);
+                self.save(&mut inner);
                 drop(inner);
                 self.events.changed(&r);
             }
@@ -1588,7 +1641,7 @@ impl Manager {
         let mut inner = self.lock();
         if let Some(r) = inner.records.iter_mut().find(|r| r.id == record.id) {
             r.temp = (name != default).then_some(name);
-            self.save(&inner);
+            self.save(&mut inner);
         }
         Ok(dir)
     }
@@ -1616,7 +1669,7 @@ impl Manager {
         if let Some(r) = inner.records.iter_mut().find(|r| r.id == id) {
             r.name = target.file_name().map_or(r.name.clone(), |n| n.to_string_lossy().into_owned());
             r.path = target.clone();
-            self.save(&inner);
+            self.save(&mut inner);
         }
         Ok((target, bytes))
     }
@@ -1667,7 +1720,7 @@ impl Manager {
             r.name = target.file_name().map_or(r.name.clone(), |n| n.to_string_lossy().into_owned());
             r.category = files::category(&r.name);
             r.path = target.clone();
-            self.save(&inner);
+            self.save(&mut inner);
         }
         Ok(target)
     }
@@ -1694,7 +1747,7 @@ impl Manager {
             r.path = path.clone();
             r.received = 0;
             let r = r.clone();
-            self.save(&inner);
+            self.save(&mut inner);
             drop(inner);
             self.events.changed(&r);
         }
@@ -1763,7 +1816,7 @@ impl Manager {
             self.failures.fetch_add(1, Ordering::Relaxed);
             self.running_notify.notify_one();
         }
-        self.save(&inner);
+        self.save(&mut inner);
         drop(inner);
         self.events.changed(&r);
     }
@@ -1777,7 +1830,7 @@ impl Manager {
             // Not started yet: it stops waiting, keeping what it has.
             r.status = if r.received > 0 { Status::Paused } else { Status::Queued };
             let r = r.clone();
-            self.save(&inner);
+            self.save(&mut inner);
             drop(inner);
             self.events.changed(&r);
             return Ok(());
@@ -1807,7 +1860,7 @@ impl Manager {
                 run.deleted = Some(record.clone());
                 run.cancel.cancel();
             }
-            self.save(&inner);
+            self.save(&mut inner);
             record
         };
         self.events.removed(id);
@@ -1818,11 +1871,35 @@ impl Manager {
     /// Removes every download from the list, stopping those still running. Finished
     /// files stay on disk; partial files of unfinished downloads are deleted.
     pub async fn clear_all(&self) {
-        let ids: Vec<u64> = self.lock().records.iter().map(|r| r.id).collect();
-        // The list is emptied only on the user's own action; the log says so (DM-018).
-        crate::devlog::line(&format!("clear all: removing {} downloads from the list", ids.len()));
-        for id in ids {
-            let _ = self.delete(id, false).await;
+        let removed: Vec<Record> = {
+            let mut inner = self.lock();
+            // The list is emptied only on the user's own action; the log says so (DM-018).
+            crate::devlog::line(&format!("clear all: removing {} downloads from the list", inner.records.len()));
+            if inner.records.is_empty() {
+                return;
+            }
+            let removed: Vec<Record> = std::mem::take(&mut inner.records);
+            for record in &removed {
+                if let Some(run) = inner.running.get_mut(&record.id) {
+                    run.stop = Some(Stop::Delete);
+                    run.deleted = Some(record.clone());
+                    run.cancel.cancel();
+                }
+            }
+            self.save(&mut inner);
+            removed
+        };
+        {
+            let mut headers = self.browser_headers.lock().unwrap_or_else(|e| e.into_inner());
+            for record in &removed {
+                headers.remove(&record.id);
+            }
+        }
+        for record in &removed {
+            self.events.removed(record.id);
+        }
+        for record in &removed {
+            remove_files(record, false).await;
         }
     }
 
@@ -1860,6 +1937,8 @@ impl Manager {
         while !self.lock().running.is_empty() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        let mut inner = self.lock();
+        self.flush_save(&mut inner);
     }
 
     // ---- Queues ------------------------------------------------------------------------
@@ -1868,8 +1947,8 @@ impl Manager {
         self.lock().queues.clone()
     }
 
-    fn queues_changed(&self, inner: MutexGuard<'_, Inner>) {
-        self.save(&inner);
+    fn queues_changed(&self, mut inner: MutexGuard<'_, Inner>) {
+        self.save(&mut inner);
         let queues = inner.queues.clone();
         drop(inner);
         self.events.queues(&queues);
@@ -1929,7 +2008,7 @@ impl Manager {
         let r = inner.records.iter_mut().find(|r| r.id == id).ok_or_else(|| msg!("error.noSuchDownload"))?;
         r.queue = queue;
         let r = r.clone();
-        self.save(&inner);
+        self.save(&mut inner);
         drop(inner);
         self.events.changed(&r);
         Ok(())
@@ -1937,6 +2016,7 @@ impl Manager {
 
     /// Every unfinished download of the queue that is not running wants to run.
     pub fn start_queue(self: &Arc<Self>, queue: Option<u64>) -> Result<(), Msg> {
+        let _batch = SaveBatch::new(self);
         let ids: Vec<u64> = {
             let inner = self.lock();
             if queue.is_some_and(|q| !inner.queues.iter().any(|x| x.id == q)) {
@@ -1958,6 +2038,7 @@ impl Manager {
     /// Pauses the queue's running downloads and stops its waiting ones. Downloads that
     /// cannot be paused (no resume support) keep running; their number is returned.
     pub fn stop_queue(&self, queue: Option<u64>) -> Result<usize, Msg> {
+        let _batch = SaveBatch::new(self);
         let ids: Vec<(u64, Status, bool)> = {
             let inner = self.lock();
             if queue.is_some_and(|q| !inner.queues.iter().any(|x| x.id == q)) {
