@@ -7,7 +7,7 @@ use ks_utility::content_disposition::{content_disposition_filename, percent_deco
 use ks_utility::file_name::sanitize_file_name;
 
 use crate::error::EngineError;
-use crate::http::{ContentRange, RequestHeaders, client, get, get_with, parse_content_range, parse_url};
+use crate::http::{ContentRange, RequestHeaders, client, get, get_following_redirects, parse_content_range, parse_url};
 
 /// What the server says about a file before downloading it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,11 +73,10 @@ pub async fn probe_with(url: &str, headers: &RequestHeaders) -> Result<ProbeInfo
     let client = client(&url)?;
     let t = std::time::Instant::now();
     crate::http::trace(|| format!("engine probe: asking {}", url.host_str().unwrap_or("?")));
-    let resp = get_with(&client, &url, headers).header(RANGE, "bytes=0-0").send().await?;
+    let (resp, final_url) = get_following_redirects(&client, &url, headers, |req| req.header(RANGE, "bytes=0-0")).await?;
     let status = resp.status();
-    crate::http::trace(|| format!("engine probe: {status} from {} (after redirects) in {:?}", resp.url().host_str().unwrap_or("?"), t.elapsed()));
+    crate::http::trace(|| format!("engine probe: {status} from {} (after redirects) in {:?}", final_url.host_str().unwrap_or("?"), t.elapsed()));
     let headers = resp.headers().clone();
-    let final_url = resp.url().clone();
     let content_length = resp.content_length();
     // Dropping the response closes the connection without reading a large 200 body.
     drop(resp);
@@ -155,7 +154,7 @@ pub async fn fetch_text(url: &str, max: usize) -> Result<String, EngineError> {
 async fn fetch_bytes(url: &str, max: usize) -> Result<Vec<u8>, EngineError> {
     let url = parse_url(url)?;
     let client = client(&url)?;
-    let resp = get(&client, &url).send().await?;
+    let (resp, _) = get_following_redirects(&client, &url, &RequestHeaders::default(), |req| req).await?;
     if !resp.status().is_success() {
         return Err(EngineError::HttpStatus(resp.status().as_u16()));
     }
@@ -174,11 +173,11 @@ pub enum Fetched {
 pub async fn fetch_text_if_changed(url: &str, max: usize, etag: Option<&str>) -> Result<Fetched, EngineError> {
     let url = parse_url(url)?;
     let client = client(&url)?;
-    let mut request = get(&client, &url);
-    if let Some(etag) = etag {
-        request = request.header(IF_NONE_MATCH, etag);
-    }
-    let resp = request.send().await?;
+    let (resp, _) = get_following_redirects(&client, &url, &RequestHeaders::default(), |req| match etag {
+        Some(etag) => req.header(IF_NONE_MATCH, etag),
+        None => req,
+    })
+    .await?;
     match resp.status() {
         StatusCode::NOT_MODIFIED if etag.is_some() => return Ok(Fetched::NotModified),
         StatusCode::OK => {}
